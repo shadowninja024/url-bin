@@ -4,13 +4,15 @@ from typing import Any
 
 import yt_dlp
 
+from ..jobs import Progress
 from ._common import clean_error, collect_files, cookies_path, run_gallery_dl
 
 
-def _extract_sync(url: str, job_dir: Path, max_bytes: int) -> list[Path]:
+def _extract_sync(url: str, job_dir: Path, max_bytes: int, progress: Progress | None) -> list[Path]:
     # "?" = keep formats whose size is unknown (most sites don't report it)
     fmt = (
-        f"bestvideo[filesize?<={max_bytes}]+bestaudio[filesize?<={max_bytes}]"
+        f"bv*[vcodec^=avc1][filesize?<={max_bytes}]+ba[ext=m4a][filesize?<={max_bytes}]"
+        f"/bestvideo[filesize?<={max_bytes}]+bestaudio[filesize?<={max_bytes}]"
         f"/best[filesize?<={max_bytes}]/best"
     )
     ydl_opts: dict[str, Any] = {
@@ -25,6 +27,14 @@ def _extract_sync(url: str, job_dir: Path, max_bytes: int) -> list[Path]:
         # YouTube needs a JS runtime for signatures; use whichever is installed
         "js_runtimes": {"deno": {}, "node": {}},
     }
+    def hook(d: dict) -> None:
+        if progress is None or d.get("status") != "downloading":
+            return
+        progress.name = Path(d.get("filename") or "").name or progress.name
+        progress.total = int(d.get("total_bytes") or d.get("total_bytes_estimate") or 0)
+        progress.done = int(d.get("downloaded_bytes") or 0)
+
+    ydl_opts["progress_hooks"] = [hook]
     cookies = cookies_path()
     if cookies:
         ydl_opts["cookiefile"] = str(cookies)
@@ -35,12 +45,14 @@ def _extract_sync(url: str, job_dir: Path, max_bytes: int) -> list[Path]:
     return collect_files(job_dir, max_bytes)
 
 
-async def download_social(url: str, job_dir: Path, max_bytes: int) -> list[Path]:
+async def download_social(
+    url: str, job_dir: Path, max_bytes: int, progress: Progress | None = None
+) -> list[Path]:
     job_dir.mkdir(parents=True, exist_ok=True)
 
     ytdlp_error = ""
     try:
-        files = await asyncio.to_thread(_extract_sync, url, job_dir, max_bytes)
+        files = await asyncio.to_thread(_extract_sync, url, job_dir, max_bytes, progress)
         if files:
             return files
         ytdlp_error = "yt-dlp finished but produced no files."
@@ -49,7 +61,7 @@ async def download_social(url: str, job_dir: Path, max_bytes: int) -> list[Path]
 
     # Fallback: gallery-dl (image posts, carousels, tweets with photos, ...)
     try:
-        files, gdl_err = await run_gallery_dl(url, job_dir, max_bytes)
+        files, gdl_err = await run_gallery_dl(url, job_dir, max_bytes, progress=progress)
         if files:
             return files
     except Exception as exc:

@@ -4,6 +4,8 @@ import re
 import sys
 from pathlib import Path
 
+from ..jobs import Progress
+
 ROOT = Path(__file__).resolve().parents[2]  # project root (/opt/url-bin)
 
 IGNORED_SUFFIXES = {".part", ".ytdl", ".temp", ".tmp", ".json", ".aria2", ".txt", ".html"}
@@ -39,6 +41,7 @@ async def run_gallery_dl(
     job_dir: Path,
     max_bytes: int,
     timeout: int = 1800,
+    progress: Progress | None = None,
 ) -> tuple[list[Path], str]:
     """Run gallery-dl into job_dir. Returns (files, stderr_text)."""
     cmd = [
@@ -52,6 +55,8 @@ async def run_gallery_dl(
         cmd += ["--cookies", str(cookies)]
     cmd.append(url)
 
+    if progress:
+        progress.watch_dir = job_dir
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         stdout=asyncio.subprocess.PIPE,

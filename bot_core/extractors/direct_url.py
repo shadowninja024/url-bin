@@ -4,6 +4,8 @@ from urllib.parse import unquote, urlparse
 
 import aiohttp
 
+from ..jobs import Progress
+
 
 def _safe_filename(url: str, content_disposition: str | None) -> str:
     if content_disposition:
@@ -24,6 +26,7 @@ async def download_direct(
     job_dir: Path,
     max_bytes: int,
     headers: dict[str, str] | None = None,
+    progress: Progress | None = None,
 ) -> list[Path]:
     job_dir.mkdir(parents=True, exist_ok=True)
     timeout = aiohttp.ClientTimeout(total=1800, sock_connect=30, sock_read=120)
@@ -46,6 +49,9 @@ async def download_direct(
             filename = _safe_filename(str(resp.url), resp.headers.get("Content-Disposition"))
             out_path = job_dir / filename
             written = 0
+            if progress:
+                progress.name, progress.done = filename, 0
+                progress.total = resp.content_length or 0
 
             try:
                 with out_path.open("wb") as f:
@@ -56,6 +62,8 @@ async def download_direct(
                         if written > max_bytes:
                             raise ValueError("Download exceeded the 2 GB file size limit and was stopped.")
                         f.write(chunk)
+                        if progress:
+                            progress.done = written
             except Exception:
                 out_path.unlink(missing_ok=True)
                 raise
