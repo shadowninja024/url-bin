@@ -24,7 +24,7 @@ BOT_TOKEN = os.environ["BOT_TOKEN"]
 API_ID = int(os.environ["API_ID"])
 API_HASH = os.environ["API_HASH"]
 MAX_FILE_BYTES = int(os.getenv("MAX_FILE_BYTES", str(2 * 1024 * 1024 * 1024)))
-DOWNLOAD_DIR = Path(os.getenv("DOWNLOAD_DIR", "downloads"))
+DOWNLOAD_DIR = Path(os.getenv("DOWNLOAD_DIR", "downloads")).resolve()
 ALLOWED_USERS = {
     int(uid.strip())
     for uid in os.getenv("ALLOWED_USERS", "").split(",")
@@ -32,6 +32,7 @@ ALLOWED_USERS = {
 }
 
 URL_PATTERN = re.compile(r"(https?://\S+|magnet:\?\S+)", re.IGNORECASE)
+VIDEO_EXTS = {".mp4", ".m4v", ".mov"}
 
 app = Client(
     name="url_bin_bot",
@@ -51,28 +52,43 @@ def is_authorized(message: Message) -> bool:
     return bool(message.from_user and message.from_user.id in ALLOWED_USERS)
 
 
-async def upload_files(target_chat_id: int, files: list[Path], status_msg: Message) -> None:
-    if not files:
-        await status_msg.edit_text("No downloadable files within the 2 GB limit were found.")
-        return
+async def safe_edit(msg: Message, text: str) -> None:
+    try:
+        await msg.edit_text(text[:3900], parse_mode=None)
+    except Exception:
+        pass  # "message not modified", flood wait, etc. - never fatal
 
+
+async def upload_files(target_chat_id: int, files: list[Path], status_msg: Message) -> int:
+    sent = 0
     for file_path in sorted(files):
         if not file_path.exists() or not file_path.is_file():
             continue
 
         size = file_path.stat().st_size
         if size > MAX_FILE_BYTES:
-            await status_msg.edit_text(
-                f"Skipped `{file_path.name}`: exceeds 2 GB limit ({size / (1024**3):.2f} GB)."
+            await safe_edit(
+                status_msg,
+                f"Skipped {file_path.name}: exceeds 2 GB limit ({size / (1024**3):.2f} GB).",
             )
             continue
 
-        await status_msg.edit_text(f"Uploading `{file_path.name}`...")
-        await app.send_document(
-            chat_id=target_chat_id,
-            document=str(file_path),
-            caption=file_path.name,
-        )
+        await safe_edit(status_msg, f"Uploading {file_path.name}...")
+        if file_path.suffix.lower() in VIDEO_EXTS:
+            await app.send_video(
+                chat_id=target_chat_id,
+                video=str(file_path),
+                caption=file_path.name,
+                supports_streaming=True,
+            )
+        else:
+            await app.send_document(
+                chat_id=target_chat_id,
+                document=str(file_path),
+                caption=file_path.name,
+            )
+        sent += 1
+    return sent
 
 
 async def run_extractor(source_type: SourceType, target: str, job_dir: Path) -> list[Path]:
@@ -87,10 +103,71 @@ async def run_extractor(source_type: SourceType, target: str, job_dir: Path) -> 
     raise ValueError(f"Unsupported source type: {source_type}")
 
 
+async def process_job(message: Message, source_type: SourceType, target: str) -> None:
+    status = await message.reply_text(
+        f"Queued ({source_type.value})... waiting for my turn.", quote=True
+    )
+    job_dir = DOWNLOAD_DIR / uuid.uuid4().hex
+    job_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        async with job_lock:
+            await safe_edit(status, f"Downloading ({source_type.value})...")
+            files = await run_extractor(source_type, target, job_dir)
+            if not files:
+                await safe_edit(status, "No downloadable files within the 2 GB limit were found.")
+                return
+            sent = await upload_files(message.chat.id, files, status)
+        await safe_edit(status, f"Done - {sent} file(s) sent.")
+    except Exception as exc:
+        err = str(exc).strip() or exc.__class__.__name__
+        await safe_edit(status, f"Failed: {err[-1500:]}")
+    finally:
+        shutil.rmtree(job_dir, ignore_errors=True)
+
+
 @app.on_message(filters.command("start"))
 async def start_handler(_, message: Message) -> None:
     chat_mode = "private chat" if message.chat.type == ChatType.PRIVATE else "this group"
     await message.reply_text(
-    f"**url-bin** is ready.\nSend a direct link, social media URL, Bunkr link, magnet link, or `.torrent` file and I'll upload files (up to 2 GB) to {chat_mode}."
+        f"**url-bin** is ready.\nSend a direct link, social media URL, Bunkr link, "
+        f"magnet link, or `.torrent` file and I'll upload files (up to 2 GB) to {chat_mode}."
     )
-    
+
+
+@app.on_message(filters.text & ~filters.command("start"))
+async def url_handler(_, message: Message) -> None:
+    if not is_authorized(message):
+        return
+    match = URL_PATTERN.search(message.text or "")
+    if not match:
+        return
+    target = match.group(1).strip().rstrip(".,;)")
+    source_type = classify_url(target)
+    if source_type == SourceType.UNKNOWN:
+        await message.reply_text("That doesn't look like a supported link.")
+        return
+    await process_job(message, source_type, target)
+
+
+@app.on_message(filters.document)
+async def torrent_file_handler(_, message: Message) -> None:
+    if not is_authorized(message):
+        return
+    doc = message.document
+    if not doc or not (doc.file_name or "").lower().endswith(".torrent"):
+        return
+
+    DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    torrent_dir = DOWNLOAD_DIR / f"{uuid.uuid4().hex}_torrent"
+    torrent_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        torrent_path = await message.download(file_name=str(torrent_dir / "input.torrent"))
+        await process_job(message, SourceType.TORRENT, str(torrent_path))
+    finally:
+        shutil.rmtree(torrent_dir, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    app.run()

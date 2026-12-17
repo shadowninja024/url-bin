@@ -10,45 +10,51 @@ class SourceType(str, Enum):
     UNKNOWN = "unknown"
 
 
-SOCIAL_HOSTS = {
+# Registered domains (no "www."). Sub-domains (m., vm., mobile., ...) match too.
+SOCIAL_DOMAINS = {
     "youtube.com",
-    "www.youtube.com",
-    "m.youtube.com",
     "youtu.be",
     "instagram.com",
-    "www.instagram.com",
     "tiktok.com",
-    "www.tiktok.com",
-    "vm.tiktok.com",
     "twitter.com",
-    "www.twitter.com",
     "x.com",
-    "www.x.com",
     "reddit.com",
-    "www.reddit.com",
-    "v.redd.it",
+    "redd.it",
     "vimeo.com",
-    "www.vimeo.com",
     "streamable.com",
-    "www.streamable.com",
+    "facebook.com",
+    "fb.watch",
+    "twitch.tv",
+    "dailymotion.com",
+    "pinterest.com",
+    "pin.it",
+    "threads.net",
+    "snapchat.com",
+    "soundcloud.com",
 }
+
+
+def _matches(host: str, domains: set[str]) -> bool:
+    return any(host == d or host.endswith("." + d) for d in domains)
 
 
 def classify_url(url: str) -> SourceType:
     cleaned = url.strip()
-    if cleaned.startswith("magnet:?"):
+    if cleaned.lower().startswith("magnet:?"):
         return SourceType.TORRENT
 
     parsed = urlparse(cleaned)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return SourceType.UNKNOWN
 
-    host = parsed.netloc.lower()
+    host = (parsed.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+
     if "bunkr" in host:
         return SourceType.BUNKR
 
-    if host in SOCIAL_HOSTS or any(host.endswith(f".{h.lstrip('www.')}") for h in SOCIAL_HOSTS):
+    if _matches(host, SOCIAL_DOMAINS):
         return SourceType.SOCIAL
 
     return SourceType.DIRECT
-  
