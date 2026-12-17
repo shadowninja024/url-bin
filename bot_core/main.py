@@ -91,6 +91,6 @@ async def run_extractor(source_type: SourceType, target: str, job_dir: Path) -> 
 async def start_handler(_, message: Message) -> None:
     chat_mode = "private chat" if message.chat.type == ChatType.PRIVATE else "this group"
     await message.reply_text(
-        f"**url-bin** is ready.\n"
-        f"Send a direct link, social media URL, Bunkr link, magnet link, or
+    f"**url-bin** is ready.\nSend a direct link, social media URL, Bunkr link, magnet link, or `.torrent` file and I'll upload files (up to 2 GB) to {chat_mode}."
+    )
     
