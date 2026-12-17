@@ -12,7 +12,7 @@ from dotenv import load_dotenv
 from pyrogram import Client, filters
 from pyrogram.enums import ChatType, ParseMode
 from pyrogram.errors import FloodWait
-from pyrogram.types import Message
+from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from bot_core.extractors import (
     download_bunkr,
@@ -22,6 +22,7 @@ from bot_core.extractors import (
 )
 from bot_core.jobs import JOBS, Job, Progress, human_size, human_time
 from bot_core.media import VIDEO_EXTS, prepare_video
+from bot_core import scheduler
 from bot_core.router import SourceType, classify_url
 from bot_core.sysinfo import status_text
 
@@ -39,8 +40,11 @@ ALLOWED_USERS = {
 }
 
 URL_PATTERN = re.compile(r"(https?://\S+|magnet:\?\S+)", re.IGNORECASE)
-EDIT_INTERVAL = 3  # seconds between progress-message edits (Telegram flood-safe)
+EDIT_INTERVAL = 3  # base seconds between progress-message edits (auto-slows with more active jobs)
+MAX_LINKS_PER_MESSAGE = int(os.getenv("MAX_LINKS_PER_MESSAGE", "25"))
+CANCELLABLE = {SourceType.TORRENT, SourceType.DIRECT, SourceType.BUNKR}
 _ids = count(1)
+_tasks: set[asyncio.Task] = set()  # keep references so background jobs aren't garbage-collected
 
 app = Client(
     name="url_bin_bot",
@@ -50,9 +54,6 @@ app = Client(
     workdir=".",
 )
 
-# Serialize heavy downloads/uploads so 1 GB RAM + 10 GB disk aren't overwhelmed
-job_lock = asyncio.Lock()
-
 
 def is_authorized(message: Message) -> bool:
     if not ALLOWED_USERS:
@@ -60,25 +61,33 @@ def is_authorized(message: Message) -> bool:
     return bool(message.from_user and message.from_user.id in ALLOWED_USERS)
 
 
-async def safe_edit(msg: Message, text: str) -> None:
+async def safe_edit(msg: Message, text: str, markup: InlineKeyboardMarkup | None = None) -> None:
     try:
-        await msg.edit_text(text[:3900], parse_mode=ParseMode.DISABLED)
+        await msg.edit_text(text[:3900], parse_mode=ParseMode.DISABLED, reply_markup=markup)
     except FloodWait as e:
         await asyncio.sleep(e.value)
     except Exception:
         pass  # "message not modified" etc. - never fatal
 
 
+def cancel_markup(job: Job) -> InlineKeyboardMarkup | None:
+    if not job.cancellable:
+        return None
+    return InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancel", callback_data=f"cancel:{job.id}")]])
+
+
 async def ticker(job: Job, status: Message) -> None:
-    """Refresh the single status message with a live bar / speed / ETA."""
+    """Refresh the status message (bar / speed / ETA / seeds) and keep the Cancel button on it."""
     last = ""
+    markup = cancel_markup(job)
     while True:
-        await asyncio.sleep(EDIT_INTERVAL)
+        # slow the edits down when several jobs are active so Telegram doesn't flood-limit us
+        await asyncio.sleep(EDIT_INTERVAL * max(1, scheduler.active_count()))
         job.progress.tick()
         text = job.render()
         if text != last:
             last = text
-            await safe_edit(status, text)
+            await safe_edit(status, text, markup)
 
 
 async def upload_files(chat_id: int, files: list[Path], job: Job) -> int:
@@ -151,51 +160,81 @@ def describe(source_type: SourceType, target: str) -> str:
     }.get(source_type, "Link")
 
 
-async def process_job(message: Message, source_type: SourceType, target: str) -> None:
+async def process_job(
+    message: Message, source_type: SourceType, target: str, cleanup_dir: Path | None = None
+) -> None:
     label = describe(source_type, target)
-    job = Job(id=next(_ids), url=target if source_type != SourceType.TORRENT or target.startswith("magnet") else "torrent file", label=label)
-    JOBS[job.id] = job
-    ahead = len(JOBS) - 1
-
-    status = await message.reply_text(
-        f"🔗 Link detected: {label}\n"
-        + (f"⏳ {ahead} job(s) ahead of you - queued." if ahead else "⬇️ Starting download…"),
-        quote=True,
-        parse_mode=ParseMode.DISABLED,
+    job = Job(
+        id=next(_ids),
+        url=target if source_type != SourceType.TORRENT or target.startswith("magnet") else "torrent file",
+        label=label,
+        owner=message.from_user.id if message.from_user else 0,
+        cancellable=source_type in CANCELLABLE,
     )
-    job_dir = DOWNLOAD_DIR / uuid.uuid4().hex
-    job_dir.mkdir(parents=True, exist_ok=True)
-    tick_task = None
+    job.task = asyncio.current_task()
+    job.progress.set("queued")
+    JOBS[job.id] = job
 
+    job_dir = DOWNLOAD_DIR / uuid.uuid4().hex
+    job.dir = job_dir
+    tick_task = None
+    status = None
     try:
-        async with job_lock:
-            job.progress.set("download")
-            job.created = time.time()
-            tick_task = asyncio.create_task(ticker(job, status))
-            files = await run_extractor(source_type, target, job_dir, job.progress)
-            if not files:
-                raise RuntimeError("No downloadable files within the 2 GB limit were found.")
-            sent = await upload_files(message.chat.id, files, job)
+        status = await message.reply_text(
+            f"🔗 Link detected: {label}\n⏳ Checking server resources…",
+            quote=True,
+            parse_mode=ParseMode.DISABLED,
+            reply_markup=cancel_markup(job),
+        )
+        tick_task = asyncio.create_task(ticker(job, status))
+        await scheduler.acquire(job, DOWNLOAD_DIR)  # waits for a free slot + enough RAM + disk
+
+        job_dir.mkdir(parents=True, exist_ok=True)
+        job.progress.set("download")
+        job.created = time.time()
+        files = await run_extractor(source_type, target, job_dir, job.progress)
+        if not files:
+            raise RuntimeError("No downloadable files within the 2 GB limit were found.")
+        sent = await upload_files(message.chat.id, files, job)
         tick_task.cancel()
         await safe_edit(status, f"✅ Done - {sent} file(s) sent.\n⏱ Total time {human_time(time.time() - job.created)}")
+    except asyncio.CancelledError:
+        if tick_task:
+            tick_task.cancel()
+        if not job.cancelled:
+            raise  # bot is shutting down
+        if status:
+            await safe_edit(status, "🛑 Cancelled. Temporary files removed.")
     except Exception as exc:
         if tick_task:
             tick_task.cancel()
         err = str(exc).strip() or exc.__class__.__name__
-        await safe_edit(status, f"❌ Failed: {err[-1500:]}")
+        if status:
+            await safe_edit(status, f"❌ Failed: {err[-1500:]}")
     finally:
         if tick_task:
             tick_task.cancel()
+        scheduler.release(job)
         JOBS.pop(job.id, None)
         shutil.rmtree(job_dir, ignore_errors=True)
+        if cleanup_dir:
+            shutil.rmtree(cleanup_dir, ignore_errors=True)
+
+
+def spawn(coro) -> None:
+    """Run a job in the background so the Telegram handler returns at once (many links in parallel)."""
+    task = asyncio.create_task(coro)
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
 
 
 @app.on_message(filters.command("start"))
 async def start_handler(_, message: Message) -> None:
     chat_mode = "private chat" if message.chat.type == ChatType.PRIVATE else "this group"
     await message.reply_text(
-        f"**url-bin** is ready.\nSend a direct link, social media URL, Bunkr link, "
-        f"magnet link, or `.torrent` file and I'll upload files (up to 2 GB) to {chat_mode}.\n"
+        f"**url-bin** is ready.\nSend one or many direct links, social media URLs, Bunkr links, "
+        f"magnet links, or `.torrent` files and I'll upload files (up to 2 GB) to {chat_mode}.\n"
+        f"Several links run in parallel when RAM and disk allow, the rest wait in a queue.\n"
         f"Use /status to see server health and ongoing downloads."
     )
 
@@ -207,19 +246,54 @@ async def status_handler(_, message: Message) -> None:
     await message.reply_text(await status_text(DOWNLOAD_DIR), parse_mode=ParseMode.DISABLED)
 
 
+@app.on_callback_query(filters.regex(r"^cancel:(\d+)$"))
+async def cancel_handler(_, cb: CallbackQuery) -> None:
+    job = JOBS.get(int(cb.matches[0].group(1)))
+    if not job:
+        await cb.answer("This download has already finished.")
+        return
+    uid = cb.from_user.id if cb.from_user else 0
+    if uid != job.owner and uid not in ALLOWED_USERS:
+        await cb.answer("Only the person who sent this link can cancel it.", show_alert=True)
+        return
+    if job.cancelled:
+        await cb.answer("Already cancelling…")
+        return
+    job.cancelled = True
+    await cb.answer("Cancelling…")
+    if job.task:
+        job.task.cancel()
+
+
 @app.on_message(filters.text & ~filters.command(["start", "status"]))
 async def url_handler(_, message: Message) -> None:
     if not is_authorized(message):
         return
-    match = URL_PATTERN.search(message.text or "")
-    if not match:
+    raw = [m.strip().rstrip(".,;)") for m in URL_PATTERN.findall(message.text or "")]
+    links = list(dict.fromkeys(raw))  # de-duplicate, keep order
+    if not links:
         return
-    target = match.group(1).strip().rstrip(".,;)")
-    source_type = classify_url(target)
-    if source_type == SourceType.UNKNOWN:
-        await message.reply_text("That doesn't look like a supported link.")
-        return
-    await process_job(message, source_type, target)
+
+    extra = max(len(links) - MAX_LINKS_PER_MESSAGE, 0)
+    started = unsupported = 0
+    for target in links[:MAX_LINKS_PER_MESSAGE]:
+        source_type = classify_url(target)
+        if source_type == SourceType.UNKNOWN:
+            unsupported += 1
+            continue
+        spawn(process_job(message, source_type, target))
+        started += 1
+        await asyncio.sleep(0.4)  # stagger so Telegram doesn't flood-limit the status replies
+
+    notes = []
+    if unsupported:
+        notes.append(f"{unsupported} link(s) not supported")
+    if extra:
+        notes.append(f"{extra} link(s) skipped (max {MAX_LINKS_PER_MESSAGE} per message)")
+    if notes and not started:
+        await message.reply_text("That doesn't look like a supported link.\n" + "\n".join(notes))
+    elif notes:
+        await message.reply_text("ℹ️ " + " · ".join(notes))
 
 
 @app.on_message(filters.document)
@@ -235,9 +309,11 @@ async def torrent_file_handler(_, message: Message) -> None:
     torrent_dir.mkdir(parents=True, exist_ok=True)
     try:
         torrent_path = await message.download(file_name=str(torrent_dir / "input.torrent"))
-        await process_job(message, SourceType.TORRENT, str(torrent_path))
-    finally:
+    except Exception:
         shutil.rmtree(torrent_dir, ignore_errors=True)
+        raise
+    # job removes torrent_dir itself when it finishes / is cancelled
+    spawn(process_job(message, SourceType.TORRENT, str(torrent_path), cleanup_dir=torrent_dir))
 
 
 if __name__ == "__main__":

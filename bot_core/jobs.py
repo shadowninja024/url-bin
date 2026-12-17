@@ -2,6 +2,7 @@
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 BOOT_TIME = time.time()
 JOBS: dict[int, "Job"] = {}
@@ -73,6 +74,8 @@ class Progress:
     pct: float | None = None  # explicit percent (used while converting)
     watch_dir: Path | None = None  # if set, bytes are measured from this folder
     speed: float = 0.0
+    seeds: int | None = None   # torrent: connected seeders
+    peers: int | None = None   # torrent: connected leechers
     _t: float = 0.0
     _last: int = 0
     _phase: str = ""
@@ -107,6 +110,12 @@ class Job:
     label: str
     progress: Progress = field(default_factory=Progress)
     created: float = field(default_factory=time.time)
+    owner: int = 0                 # Telegram user id that sent the link
+    cancellable: bool = False      # torrent / direct url / bunkr only
+    cancelled: bool = False
+    wait_reason: str = ""          # shown while queued
+    dir: Path | None = None        # job download folder (for disk accounting)
+    task: Any = None               # asyncio.Task running this job
 
     def line(self) -> str:
         p = self.progress
@@ -121,6 +130,8 @@ class Job:
 
     def render(self) -> str:
         p = self.progress
+        if p.phase == "queued":  # static text on purpose: no message-edit spam while waiting
+            return "\n".join([f"🔗 {self.label}", PHASES["queued"], f"🕒 {self.wait_reason or 'checking server resources…'}"])
         lines = [f"🔗 {self.label}", f"{PHASES.get(p.phase, p.phase)}"]
         if p.name:
             lines.append(f"📄 {p.name[:80]}")
@@ -136,6 +147,8 @@ class Job:
             if p.total and p.speed:
                 spd += f" · ⏳ ETA {human_time((p.total - p.done) / p.speed)}"
             lines.append(spd)
+            if p.phase == "download" and p.seeds is not None:
+                lines.append(f"🌱 Seeds: {p.seeds} · 🧲 Leechers: {p.peers}")
         elif p.phase == "convert":
             pct = p.pct or 0.0
             lines.append(f"[{bar(pct)}] {pct:.0f}%")
