@@ -1,0 +1,121 @@
+"""Make videos Telegram-streamable: H.264/AAC MP4 + faststart, plus thumbnail/duration/size."""
+import asyncio
+import json
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from .jobs import Progress
+
+VIDEO_EXTS = {".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".flv", ".wmv", ".ts", ".3gp", ".mpg", ".mpeg"}
+_KV = re.compile(r"^[a-z_0-9]+=\S*$")
+
+
+@dataclass
+class VideoInfo:
+    path: Path
+    duration: int
+    width: int
+    height: int
+    thumb: Path | None
+
+
+async def _probe(path: Path) -> dict | None:
+    proc = await asyncio.create_subprocess_exec(
+        "ffprobe", "-v", "error", "-print_format", "json", "-show_streams", "-show_format", str(path),
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+    )
+    out, _ = await proc.communicate()
+    try:
+        return json.loads(out)
+    except Exception:
+        return None
+
+
+def _dims(video: dict) -> tuple[int, int]:
+    w, h = int(video.get("width") or 0), int(video.get("height") or 0)
+    rot = (video.get("tags") or {}).get("rotate")
+    for sd in video.get("side_data_list") or []:
+        rot = sd.get("rotation", rot)
+    try:
+        if rot is not None and abs(int(float(rot))) % 180 == 90:
+            w, h = h, w
+    except ValueError:
+        pass
+    return w, h
+
+
+async def _ffmpeg(args: list[str], progress: Progress | None, duration: float) -> tuple[int, str]:
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-y", "-nostdin", "-v", "error", "-progress", "pipe:1", *args,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+    )
+    tail: list[str] = []
+    async for raw in proc.stdout:
+        line = raw.decode("utf-8", "ignore").strip()
+        if line.startswith(("out_time_us=", "out_time_ms=")) and progress and duration:
+            try:
+                secs = int(line.split("=")[1]) / 1_000_000
+                progress.pct = min(99.0, secs * 100 / duration)
+            except ValueError:
+                pass
+        elif line and not _KV.match(line):
+            tail.append(line)
+    await proc.wait()
+    return proc.returncode, "\n".join(tail[-5:])
+
+
+async def _thumb(video: Path, duration: float) -> Path | None:
+    out = video.parent / f".{video.stem}.thumb.jpg"
+    scale = "scale='if(gt(iw,ih),320,-2)':'if(gt(iw,ih),-2,320)'"
+    for ts in (min(duration * 0.1, 10), 0):
+        rc, _ = await _ffmpeg(["-ss", f"{ts:.2f}", "-i", str(video), "-frames:v", "1", "-vf", scale, "-q:v", "4", str(out)], None, 0)
+        if rc == 0 and out.exists() and out.stat().st_size > 0:
+            return out
+    return None
+
+
+async def prepare_video(path: Path, progress: Progress | None = None) -> VideoInfo | None:
+    """Returns None if the file isn't a real video (caller sends it as a document)."""
+    info = await _probe(path)
+    if not info:
+        return None
+    streams = info.get("streams", [])
+    v = next((s for s in streams if s.get("codec_type") == "video" and s.get("disposition", {}).get("attached_pic") != 1), None)
+    if not v:
+        return None
+    a = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    duration = float(info.get("format", {}).get("duration") or v.get("duration") or 0)
+
+    v_ok = v.get("codec_name") == "h264" and v.get("pix_fmt") in ("yuv420p", "yuvj420p")
+    a_ok = a is None or a.get("codec_name") in ("aac", "mp3")
+    if v_ok and a_ok:
+        codec = ["-c", "copy"]                       # just remux + faststart (fast)
+    elif v_ok:
+        codec = ["-c:v", "copy", "-c:a", "aac", "-b:a", "128k"]
+    else:                                            # hevc / vp9 / av1 / mpeg4 ... -> H.264
+        codec = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+                 "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-threads", "2",
+                 "-c:a", "aac", "-b:a", "128k"]
+
+    tmp = path.with_name(f"{path.stem}.__stream.mp4")
+    rc, err = await _ffmpeg(
+        ["-i", str(path), "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", *codec,
+         "-movflags", "+faststart", str(tmp)],
+        progress, duration,
+    )
+    final = path
+    if rc == 0 and tmp.exists() and tmp.stat().st_size > 0:
+        final = path.with_suffix(".mp4")
+        if path != final:
+            path.unlink(missing_ok=True)
+        os.replace(tmp, final)
+    else:
+        tmp.unlink(missing_ok=True)  # keep the original; still send it as a video
+
+    out = await _probe(final) or info
+    ov = next((s for s in out.get("streams", []) if s.get("codec_type") == "video"), v)
+    w, h = _dims(ov)
+    duration = float(out.get("format", {}).get("duration") or duration or 0)
+    return VideoInfo(final, int(duration), w, h, await _thumb(final, duration))
