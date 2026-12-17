@@ -10,7 +10,13 @@ from pyrogram import Client, filters
 from pyrogram.enums import ChatType
 from pyrogram.types import Message
 
-from url_bin.router import SourceType, classify_url
+from bot_core.extractors import (
+    download_bunkr,
+    download_direct,
+    download_social,
+    download_torrent,
+)
+from bot_core.router import SourceType, classify_url
 
 load_dotenv()
 
@@ -46,6 +52,10 @@ def is_authorized(message: Message) -> bool:
 
 
 async def upload_files(target_chat_id: int, files: list[Path], status_msg: Message) -> None:
+    if not files:
+        await status_msg.edit_text("No downloadable files within the 2 GB limit were found.")
+        return
+
     for file_path in sorted(files):
         if not file_path.exists() or not file_path.is_file():
             continue
@@ -66,12 +76,15 @@ async def upload_files(target_chat_id: int, files: list[Path], status_msg: Messa
 
 
 async def run_extractor(source_type: SourceType, target: str, job_dir: Path) -> list[Path]:
-    # Wire each extractor module here as you build it:
-    # - SourceType.TORRENT -> url_bin.extractors.torrent_aria2.download_torrent(target, job_dir)
-    # - SourceType.BUNKR   -> url_bin.extractors.bunkr.download_bunkr(target, job_dir)
-    # - SourceType.SOCIAL  -> url_bin.extractors.social_ytdlp.download_social(target, job_dir)
-    # - SourceType.DIRECT  -> url_bin.extractors.direct_url.download_direct(target, job_dir)
-    raise NotImplementedError(f"Extractor for '{source_type.value}' is not wired yet: {target}")
+    if source_type == SourceType.TORRENT:
+        return await download_torrent(target, job_dir, MAX_FILE_BYTES)
+    if source_type == SourceType.BUNKR:
+        return await download_bunkr(target, job_dir, MAX_FILE_BYTES)
+    if source_type == SourceType.SOCIAL:
+        return await download_social(target, job_dir, MAX_FILE_BYTES)
+    if source_type == SourceType.DIRECT:
+        return await download_direct(target, job_dir, MAX_FILE_BYTES)
+    raise ValueError(f"Unsupported source type: {source_type}")
 
 
 @app.on_message(filters.command("start"))
@@ -79,63 +92,5 @@ async def start_handler(_, message: Message) -> None:
     chat_mode = "private chat" if message.chat.type == ChatType.PRIVATE else "this group"
     await message.reply_text(
         f"**url-bin** is ready.\n"
-        f"Send a direct link, social media URL, Bunkr link, magnet link, or `.torrent` file "
-        f"and I'll upload files (up to 2 GB) to {chat_mode}."
-    )
-
-
-@app.on_message(filters.document | filters.text)
-async def handle_message(_, message: Message) -> None:
-    if not is_authorized(message):
-        return
-
-    if message.chat.type not in (ChatType.PRIVATE, ChatType.GROUP, ChatType.SUPERGROUP):
-        return
-
-    job_id = uuid.uuid4().hex[:10]
-    job_dir = DOWNLOAD_DIR / job_id
-    job_dir.mkdir(parents=True, exist_ok=True)
-    status_msg = None
-
-    try:
-        if message.document and message.document.file_name and message.document.file_name.lower().endswith(".torrent"):
-            if message.document.file_size and message.document.file_size > 10 * 1024 * 1024:
-                await message.reply_text("Torrent file is too large.")
-                return
-            status_msg = await message.reply_text("Queued `.torrent` file...")
-            torrent_path = job_dir / message.document.file_name
-            await message.download(file_name=str(torrent_path))
-            source_type = SourceType.TORRENT
-            target = str(torrent_path)
-        else:
-            text = message.text or message.caption or ""
-            match = URL_PATTERN.search(text)
-            if not match:
-                return
-            target = match.group(1)
-            source_type = classify_url(target)
-            if source_type == SourceType.UNKNOWN:
-                return
-            status_msg = await message.reply_text(f"Queued ({source_type.value})...")
-
-        async with job_lock:
-            await status_msg.edit_text(f"Downloading ({source_type.value})...")
-            downloaded_files = await run_extractor(source_type, target, job_dir)
-            await upload_files(message.chat.id, downloaded_files, status_msg)
-
-        await status_msg.delete()
-    except NotImplementedError as exc:
-        if status_msg:
-            await status_msg.edit_text(str(exc))
-    except Exception as exc:
-        if status_msg:
-            await status_msg.edit_text(f"Error: `{type(exc).__name__}: {exc}`")
-    finally:
-        # Always clean up temporary files so disk space stays free
-        shutil.rmtree(job_dir, ignore_errors=True)
-
-
-if __name__ == "__main__":
-    DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    app.run()
-  
+        f"Send a direct link, social media URL, Bunkr link, magnet link, or
+    
