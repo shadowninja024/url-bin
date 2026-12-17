@@ -1,7 +1,7 @@
-import asyncio
 import re
 from pathlib import Path
 from urllib.parse import unquote, urlparse
+
 import aiohttp
 
 
@@ -19,11 +19,22 @@ def _safe_filename(url: str, content_disposition: str | None) -> str:
     return "downloaded_file"
 
 
-async def download_direct(url: str, job_dir: Path, max_bytes: int) -> list[Path]:
+async def download_direct(
+    url: str,
+    job_dir: Path,
+    max_bytes: int,
+    headers: dict[str, str] | None = None,
+) -> list[Path]:
+    job_dir.mkdir(parents=True, exist_ok=True)
     timeout = aiohttp.ClientTimeout(total=1800, sock_connect=30, sock_read=120)
-    headers = {"User-Agent": "Mozilla/5.0 (compatible; url-bin/1.0)"}
+    req_headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+    }
+    if headers:
+        req_headers.update(headers)
 
-    async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
+    async with aiohttp.ClientSession(timeout=timeout, headers=req_headers) as session:
         async with session.get(url, allow_redirects=True) as resp:
             resp.raise_for_status()
 
@@ -50,4 +61,3 @@ async def download_direct(url: str, job_dir: Path, max_bytes: int) -> list[Path]
                 raise
 
     return [out_path] if out_path.exists() else []
-  
