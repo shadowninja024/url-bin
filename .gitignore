@@ -8,3 +8,6 @@ venv/
 *.session-journal
 downloads/
 .DS_Store
+# NEVER commit login cookies
+cookies.txt
+*.cookies.txt
