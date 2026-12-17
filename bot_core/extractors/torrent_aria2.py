@@ -8,6 +8,8 @@ from ..jobs import Progress
 
 # aria2 summary line:  [#a1b2c3 12MiB/100MiB(12%) CN:5 SD:3 DL:1.2MiB ETA:1m]
 ENTRY = re.compile(r"\[#\w+ ([\d.]+)([KMGT]?)i?B/([\d.]+)([KMGT]?)i?B")
+CN = re.compile(r"CN:(\d+)")   # connections
+SD = re.compile(r"SD:(\d+)")   # connected seeders
 UNITS = {"": 1, "K": 1024, "M": 1024**2, "G": 1024**3, "T": 1024**4}
 
 
@@ -57,12 +59,21 @@ async def download_torrent(
             if hits and progress:
                 progress.done = int(sum(float(d) * UNITS[du] for d, du, _, _ in hits))
                 progress.total = int(sum(float(t) * UNITS[tu] for _, _, t, tu in hits))
+                cn = CN.findall(line)
+                if cn:
+                    seeds = sum(int(x) for x in SD.findall(line))
+                    progress.seeds = seeds
+                    progress.peers = max(sum(int(x) for x in cn) - seeds, 0)
             elif line and not line.startswith(("***", "===", "FILE:", "Status Legend", "(OK)", "gid")):
                 tail.append(line)
 
     try:
         await asyncio.wait_for(pump(), timeout=timeout_seconds)
         await proc.wait()
+    except asyncio.CancelledError:  # user pressed Cancel
+        proc.kill()
+        await proc.wait()
+        raise
     except asyncio.TimeoutError:
         proc.kill()
         await proc.wait()

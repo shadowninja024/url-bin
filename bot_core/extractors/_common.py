@@ -64,6 +64,10 @@ async def run_gallery_dl(
     )
     try:
         _, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.CancelledError:  # user pressed Cancel
+        proc.kill()
+        await proc.wait()
+        raise
     except asyncio.TimeoutError:
         proc.kill()
         await proc.wait()
