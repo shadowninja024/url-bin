@@ -1,4 +1,4 @@
-"""KBJ pages: headless browser sniffs the .m3u8 behind the embedded player, yt-dlp downloads it."""
+"""KBJ pages: headless browser sniffs the video stream behind the embedded player, then downloads it."""
 import asyncio
 import os
 import re
@@ -45,29 +45,73 @@ async def _apply_stealth(page) -> None:
         pass  # stealth is optional
 
 
-async def _find_m3u8(url: str, timeout: int = 60) -> tuple[str, str]:
-    """Open the page, jump into the player iframe, return (m3u8_url, embed_url)."""
+FILE_EXTS = (".mp4", ".webm", ".mkv", ".mov", ".m4v")
+IFRAME_SELECTORS = (PLAYER_SELECTOR, "iframe[src*='embed']", "iframe[src*='player']", "iframe[src^='http']")
+PLAY_SELECTORS = (
+    "video", ".jw-display-icon-container", ".vjs-big-play-button", ".plyr__control--overlaid",
+    "[class*='play-button']", "[class*='playbtn']", "[aria-label*='lay']",
+)
+
+
+def _classify_request(url: str, resource_type: str) -> str | None:
+    """'hls' for playlists, 'file' for direct video files, else None."""
+    low = url.lower()
+    if low.startswith(("blob:", "data:")):
+        return None
+    path = low.split("?")[0]
+    if ".m3u8" in low or path.endswith(".mpd"):
+        return "hls"
+    if path.endswith(FILE_EXTS) or (resource_type == "media" and not path.endswith((".ts", ".m4s"))):
+        return "file"
+    return None
+
+
+async def _click_play(page, stop: asyncio.Future) -> None:
+    """Headless browsers don't autoplay: poke the player every few seconds until a stream shows up."""
+    await asyncio.sleep(3)
+    while not stop.done():
+        for frame in page.frames:
+            for sel in PLAY_SELECTORS:
+                try:
+                    await frame.click(sel, timeout=600, force=True)
+                except Exception:
+                    pass
+        for x, y in ((640, 360), (320, 180), (960, 540)):
+            try:
+                await page.mouse.click(x, y)
+            except Exception:
+                pass
+        await asyncio.sleep(4)
+
+
+async def _find_stream(url: str, timeout: int = 60) -> tuple[str, str, str]:
+    """Open the page, find the player, return (stream_url, referer, kind) with kind 'hls' or 'file'."""
     from playwright.async_api import async_playwright
 
     found: asyncio.Future = asyncio.get_running_loop().create_future()
+    seen: list[str] = []
 
     async with async_playwright() as pw:
         browser = await getattr(pw, BROWSER).launch(headless=True)
+        clicker = None
         try:
-            context = await browser.new_context(user_agent=USER_AGENT)
+            context = await browser.new_context(user_agent=USER_AGENT, viewport={"width": 1280, "height": 720})
             page = await context.new_page()
             await _apply_stealth(page)
 
             async def on_route(route) -> None:
                 try:
                     req = route.request
-                    if ".m3u8" in req.url:
+                    kind = _classify_request(req.url, req.resource_type)
+                    if kind:
                         if not found.done():
-                            found.set_result(req.url)
+                            found.set_result((req.url, kind))
                         await route.abort()
                     elif found.done() or req.resource_type in BLOCKED_RESOURCES:
                         await route.abort()
                     else:
+                        if req.resource_type in ("xhr", "fetch", "websocket", "eventsource") and len(seen) < 12:
+                            seen.append(f"{req.resource_type}:{req.url[:110]}")
                         await route.continue_()
                 except Exception:
                     pass  # page/context already closed
@@ -75,24 +119,33 @@ async def _find_m3u8(url: str, timeout: int = 60) -> tuple[str, str]:
             await page.route("**/*", on_route)
 
             await page.goto(url, wait_until="domcontentloaded", timeout=45_000)
-            try:
-                await page.wait_for_selector(PLAYER_SELECTOR, state="attached", timeout=20_000)
-            except Exception:
-                if not found.done():
-                    raise RuntimeError("Video player (iframe) not found on this page.")
-            embed_url = ""
+            referer = url
             if not found.done():
-                embed_url = await page.eval_on_selector(PLAYER_SELECTOR, "el => el.src") or ""
-                if not embed_url:
-                    raise RuntimeError("Video player iframe has no source URL.")
-                await page.goto(embed_url, wait_until="domcontentloaded", timeout=45_000, referer=url)
+                # find the player iframe (main selector first, then looser ones); none = video is on the page itself
+                embed_url = ""
+                for sel in IFRAME_SELECTORS:
+                    try:
+                        await page.wait_for_selector(sel, state="attached", timeout=8_000 if sel != IFRAME_SELECTORS[0] else 20_000)
+                    except Exception:
+                        continue
+                    embed_url = await page.eval_on_selector(sel, "el => el.src") or ""
+                    if embed_url.startswith("http"):
+                        break
+                    embed_url = ""
+                if embed_url and not found.done():
+                    await page.goto(embed_url, wait_until="domcontentloaded", timeout=45_000, referer=url)
+                    referer = embed_url
 
+            clicker = asyncio.create_task(_click_play(page, found))
             try:
-                m3u8 = await asyncio.wait_for(found, timeout=timeout)
+                stream, kind = await asyncio.wait_for(found, timeout=timeout)
             except asyncio.TimeoutError:
-                raise RuntimeError("No .m3u8 stream was requested by the player (timed out).")
-            return m3u8, embed_url or url
+                hint = "; ".join(seen[-6:]) or "none"
+                raise RuntimeError(f"No video stream was requested by the player (timed out). Page requests seen: {hint}")
+            return stream, referer, kind
         finally:
+            if clicker:
+                clicker.cancel()
             await browser.close()
 
 
@@ -301,7 +354,7 @@ async def download_kbj(
     url = url.strip()
 
     try:
-        m3u8, referer = await _find_m3u8(url)
+        stream, referer, kind = await _find_stream(url)
     except ImportError:
         raise RuntimeError("playwright is not installed on the server (pip install playwright playwright-stealth).")
     except Exception as exc:
@@ -310,10 +363,18 @@ async def download_kbj(
             raise RuntimeError(f"Browser missing on the server. Run: playwright install --with-deps {BROWSER}")
         raise
 
+    if kind == "file":      # plain .mp4/.webm file: the bot's normal direct downloader handles it
+        from .direct_url import download_direct
+
+        return await download_direct(stream, job_dir, max_bytes, headers={"Referer": referer}, progress=progress)
+
+    m3u8 = stream
     out_path = job_dir / f"{_output_name(url)}.mp4"
     try:
         await _run_ytdlp(m3u8, referer, out_path, job_dir, progress)
     except RuntimeError as first_err:
+        if ".m3u8" not in m3u8.lower():
+            raise
         # clear partial files, then try the fake-header fallback
         for f in job_dir.glob("*"):
             if f.is_file():
