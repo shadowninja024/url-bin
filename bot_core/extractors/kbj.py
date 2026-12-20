@@ -146,13 +146,23 @@ def _http_get(url: str, headers: dict[str, str]) -> bytes:
 
 def _strip_junk(data: bytes) -> bytes:
     """Remove bytes before the first valid MPEG-TS packet run (0x47 every 188 bytes)."""
-    limit = min(len(data), 64 * 1024)
-    for i in range(limit):
-        if data[i] == 0x47 and all(
-            j >= len(data) or data[j] == 0x47 for j in (i + 188, i + 376, i + 564)
-        ):
-            return data[i:]
-    return data
+    pos = data.find(b"\x47")
+    while pos != -1:
+        if all(j >= len(data) or data[j] == 0x47 for j in (pos + 188, pos + 376, pos + 564)):
+            return data[pos:]
+        pos = data.find(b"\x47", pos + 1)
+    raise RuntimeError(f"Segment has no MPEG-TS video data (size {len(data)} bytes, starts with {data[:16].hex()})")
+
+
+def _get_first_working(url: str, header_sets: list[dict[str, str]]) -> tuple[dict[str, str], bytes]:
+    """Try several header combinations (some CDNs 404 on the wrong Referer/Origin/Accept)."""
+    last: Exception | None = None
+    for h in header_sets:
+        try:
+            return h, _http_get(url, h)
+        except RuntimeError as exc:
+            last = exc
+    raise last  # type: ignore[misc]
 
 
 async def _hls_segments(m3u8: str, headers: dict[str, str]) -> list[str]:
@@ -180,8 +190,13 @@ async def _download_stripped(
     m3u8: str, referer: str, out_path: Path, job_dir: Path, progress: Progress | None
 ) -> None:
     origin = "{0.scheme}://{0.netloc}".format(urlparse(referer))
-    headers = {"User-Agent": USER_AGENT, "Referer": referer, "Origin": origin}
-    segments = await _hls_segments(m3u8, headers)
+    base = {"User-Agent": USER_AGENT, "Accept": "*/*", "Accept-Language": "en-US,en;q=0.5"}
+    header_sets = [
+        {**base, "Referer": referer, "Origin": origin},
+        {**base, "Referer": referer},
+        base,
+    ]
+    segments = await _hls_segments(m3u8, header_sets[0])
     if not segments:
         raise RuntimeError("Playlist has no segments.")
 
@@ -189,11 +204,14 @@ async def _download_stripped(
     if progress:
         progress.name = out_path.name
         progress.watch_dir = job_dir
+    headers, first = await asyncio.to_thread(_get_first_working, segments[0], header_sets)
     batch = 8  # segments fetched in parallel; written in order
     with ts_path.open("wb") as f:
-        for i in range(0, len(segments), batch):
+        f.write(_strip_junk(first))
+        rest = segments[1:]
+        for i in range(0, len(rest), batch):
             chunk = await asyncio.gather(
-                *[asyncio.to_thread(_http_get, u, headers) for u in segments[i : i + batch]]
+                *[asyncio.to_thread(_http_get, u, headers) for u in rest[i : i + batch]]
             )
             for data in chunk:
                 f.write(_strip_junk(data))
