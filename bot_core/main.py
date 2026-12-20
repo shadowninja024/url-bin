@@ -17,6 +17,7 @@ from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMa
 from bot_core.extractors import (
     download_bunkr,
     download_direct,
+    download_kbj,
     download_social,
     download_torrent,
 )
@@ -42,7 +43,7 @@ ALLOWED_USERS = {
 URL_PATTERN = re.compile(r"(https?://\S+|magnet:\?\S+)", re.IGNORECASE)
 EDIT_INTERVAL = 3  # base seconds between progress-message edits (auto-slows with more active jobs)
 MAX_LINKS_PER_MESSAGE = int(os.getenv("MAX_LINKS_PER_MESSAGE", "25"))
-CANCELLABLE = {SourceType.TORRENT, SourceType.DIRECT, SourceType.BUNKR}
+CANCELLABLE = {SourceType.TORRENT, SourceType.DIRECT, SourceType.BUNKR, SourceType.KBJ}
 _ids = count(1)
 _tasks: set[asyncio.Task] = set()  # keep references so background jobs aren't garbage-collected
 
@@ -143,6 +144,8 @@ async def run_extractor(source_type: SourceType, target: str, job_dir: Path, p: 
         return await download_torrent(target, job_dir, MAX_FILE_BYTES, progress=p)
     if source_type == SourceType.BUNKR:
         return await download_bunkr(target, job_dir, MAX_FILE_BYTES, progress=p)
+    if source_type == SourceType.KBJ:
+        return await download_kbj(target, job_dir, MAX_FILE_BYTES, progress=p)
     if source_type == SourceType.SOCIAL:
         return await download_social(target, job_dir, MAX_FILE_BYTES, progress=p)
     if source_type == SourceType.DIRECT:
@@ -155,6 +158,7 @@ def describe(source_type: SourceType, target: str) -> str:
     return {
         SourceType.TORRENT: "Torrent / magnet link",
         SourceType.BUNKR: "Bunkr link",
+        SourceType.KBJ: f"KBJ link ({host})",
         SourceType.SOCIAL: f"Social media link ({host})",
         SourceType.DIRECT: f"Direct link ({host})",
     }.get(source_type, "Link")
