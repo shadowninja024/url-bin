@@ -3,6 +3,7 @@ import asyncio
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -19,6 +20,7 @@ PLAYER_SELECTOR = ".responsive-player iframe"
 BLOCKED_RESOURCES = {"image", "font", "media"}   # saves bandwidth/RAM; the m3u8 is an XHR/fetch
 NAME_RE = re.compile(r".*_(\w+_\d+)/?$")         # ".../title_abc_123" -> "abc_123"
 BROWSER = os.getenv("KBJ_BROWSER", "firefox")    # firefox | chromium
+MAX_MISSING_PCT = float(os.getenv("KBJ_MAX_MISSING_PCT", "5"))  # pieces allowed to stay missing
 
 
 def _output_name(url: str) -> str:
@@ -174,6 +176,32 @@ def _fetch_any(url: str, header_sets: list[dict[str, str]], pref: list[int]) -> 
     raise last  # type: ignore[misc]
 
 
+def _fetch_piece(
+    url: str, header_sets: list[dict[str, str]], pref: list[int], tries: int = 5
+) -> tuple[bytes | None, bytes]:
+    """Fetch one piece with retries. Returns (video_bytes_or_None, raw).
+
+    The CDN sometimes answers 404 or a tiny placeholder image for a piece that works a moment
+    later, so errors and placeholders are retried with a growing pause.
+    """
+    last: Exception | None = None
+    raw = b""
+    for attempt in range(tries):
+        try:
+            raw = _fetch_any(url, header_sets, pref)
+            clean = _strip_junk(raw)
+            if clean is not None:
+                return clean, raw
+            last = None                      # got a placeholder image: retry, keep it as the answer
+        except RuntimeError as exc:
+            last = exc
+        if attempt < tries - 1:
+            time.sleep(0.8 * (attempt + 1))
+    if last is not None:
+        raise last
+    return None, raw
+
+
 async def _hls_segments(m3u8: str, headers: dict[str, str]) -> list[str]:
     text = (await asyncio.to_thread(_http_get, m3u8, headers)).decode("utf-8", "ignore")
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
@@ -214,35 +242,38 @@ async def _download_stripped(
         progress.name = out_path.name
         progress.watch_dir = job_dir
     pref = [0]
-    batch = 8  # pieces fetched in parallel; written in order
+    batch = 4  # pieces fetched in parallel (kept low: the CDN throttles); written in order
     video = images = failed = 0
     errors: dict[str, int] = {}
+    fail_idx: list[int] = []
     sample = ""
     with ts_path.open("wb") as f:
         for i in range(0, len(segments), batch):
             results = await asyncio.gather(
-                *[asyncio.to_thread(_fetch_any, u, header_sets, pref) for u in segments[i : i + batch]],
+                *[asyncio.to_thread(_fetch_piece, u, header_sets, pref) for u in segments[i : i + batch]],
                 return_exceptions=True,
             )
-            for res in results:
+            for k, res in enumerate(results):
                 if isinstance(res, Exception):
                     failed += 1
+                    fail_idx.append(i + k)
                     key = str(res).split(" for ")[0][:40]
                     errors[key] = errors.get(key, 0) + 1
                     continue
-                clean = _strip_junk(res)
+                clean, raw = res
                 if clean:
                     f.write(clean)
                     video += 1
                 else:                       # placeholder image / decoy piece: skip
                     images += 1
-                    sample = sample or f"{len(res)} bytes, starts with {res[:16].hex()}"
+                    sample = sample or f"{len(raw)} bytes, starts with {raw[:16].hex()}"
 
     summary = (
         f"{len(segments)} pieces: {video} video, {images} placeholder images"
         f"{' (' + sample + ')' if sample else ''}, {failed} failed {errors if errors else ''}"
+        f"{' at ' + str(fail_idx[:15]) if fail_idx else ''}"
     )
-    if video == 0 or failed > max(2, len(segments) // 50):   # tolerate a few bad pieces only
+    if video == 0 or failed > max(2, len(segments) * MAX_MISSING_PCT / 100):  # tolerate a few bad pieces
         ts_path.unlink(missing_ok=True)
         raise RuntimeError("Stream has no usable video. " + summary)
 
