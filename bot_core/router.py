@@ -1,3 +1,4 @@
+import os
 from enum import Enum
 from urllib.parse import urlparse
 
@@ -5,6 +6,7 @@ from urllib.parse import urlparse
 class SourceType(str, Enum):
     TORRENT = "torrent"
     BUNKR = "bunkr"
+    KBJ = "kbj"
     SOCIAL = "social"
     DIRECT = "direct"
     UNKNOWN = "unknown"
@@ -34,6 +36,16 @@ SOCIAL_DOMAINS = {
 }
 
 
+# Domains handled by the KBJ extractor, set in .env: KBJ_DOMAINS=example.com,other.com
+def _kbj_domains() -> set[str]:
+    # read lazily: .env is loaded by main.py *after* this module is imported
+    return {
+        d.strip().lower().removeprefix("www.")
+        for d in os.getenv("KBJ_DOMAINS", "").split(",")
+        if d.strip()
+    }
+
+
 def _matches(host: str, domains: set[str]) -> bool:
     return any(host == d or host.endswith("." + d) for d in domains)
 
@@ -53,6 +65,10 @@ def classify_url(url: str) -> SourceType:
 
     if "bunkr" in host:
         return SourceType.BUNKR
+
+    kbj = _kbj_domains()
+    if kbj and _matches(host, kbj):
+        return SourceType.KBJ
 
     if _matches(host, SOCIAL_DOMAINS):
         return SourceType.SOCIAL
