@@ -1,0 +1,152 @@
+"""KBJ pages: headless browser sniffs the .m3u8 behind the embedded player, yt-dlp downloads it."""
+import asyncio
+import os
+import re
+import sys
+import uuid
+from pathlib import Path
+from urllib.parse import urlparse
+
+from ..jobs import Progress
+from ._common import clean_error, collect_files
+
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0"
+)
+PLAYER_SELECTOR = ".responsive-player iframe"
+BLOCKED_RESOURCES = {"image", "font", "media"}   # saves bandwidth/RAM; the m3u8 is an XHR/fetch
+NAME_RE = re.compile(r".*_(\w+_\d+)/?$")         # ".../title_abc_123" -> "abc_123"
+BROWSER = os.getenv("KBJ_BROWSER", "firefox")    # firefox | chromium
+
+
+def _output_name(url: str) -> str:
+    match = NAME_RE.search(url.strip())
+    return match.group(1) if match else f"kbj_{uuid.uuid4().hex[:8]}"
+
+
+async def _apply_stealth(page) -> None:
+    """Works with playwright-stealth 2.x (Stealth class) and 1.x (stealth_async)."""
+    try:
+        from playwright_stealth import Stealth
+
+        await Stealth().apply_stealth_async(page)
+        return
+    except ImportError:
+        pass
+    try:
+        from playwright_stealth import stealth_async
+
+        await stealth_async(page)
+    except ImportError:
+        pass  # stealth is optional
+
+
+async def _find_m3u8(url: str, timeout: int = 60) -> tuple[str, str]:
+    """Open the page, jump into the player iframe, return (m3u8_url, embed_url)."""
+    from playwright.async_api import async_playwright
+
+    found: asyncio.Future = asyncio.get_running_loop().create_future()
+
+    async with async_playwright() as pw:
+        browser = await getattr(pw, BROWSER).launch(headless=True)
+        try:
+            context = await browser.new_context(user_agent=USER_AGENT)
+            page = await context.new_page()
+            await _apply_stealth(page)
+
+            async def on_route(route) -> None:
+                try:
+                    req = route.request
+                    if ".m3u8" in req.url:
+                        if not found.done():
+                            found.set_result(req.url)
+                        await route.abort()
+                    elif found.done() or req.resource_type in BLOCKED_RESOURCES:
+                        await route.abort()
+                    else:
+                        await route.continue_()
+                except Exception:
+                    pass  # page/context already closed
+
+            await page.route("**/*", on_route)
+
+            await page.goto(url, wait_until="domcontentloaded", timeout=45_000)
+            try:
+                await page.wait_for_selector(PLAYER_SELECTOR, state="attached", timeout=20_000)
+            except Exception:
+                if not found.done():
+                    raise RuntimeError("Video player (iframe) not found on this page.")
+            embed_url = ""
+            if not found.done():
+                embed_url = await page.eval_on_selector(PLAYER_SELECTOR, "el => el.src") or ""
+                if not embed_url:
+                    raise RuntimeError("Video player iframe has no source URL.")
+                await page.goto(embed_url, wait_until="domcontentloaded", timeout=45_000, referer=url)
+
+            try:
+                m3u8 = await asyncio.wait_for(found, timeout=timeout)
+            except asyncio.TimeoutError:
+                raise RuntimeError("No .m3u8 stream was requested by the player (timed out).")
+            return m3u8, embed_url or url
+        finally:
+            await browser.close()
+
+
+async def _run_ytdlp(
+    m3u8: str, referer: str, out_path: Path, job_dir: Path,
+    progress: Progress | None, timeout: int = 4 * 3600,
+) -> None:
+    origin = "{0.scheme}://{0.netloc}".format(urlparse(referer))
+    cmd = [
+        sys.executable, "-m", "yt_dlp",
+        "--no-playlist", "--no-warnings", "--newline",
+        "--downloader", "ffmpeg",
+        "--user-agent", USER_AGENT,
+        "--referer", referer,
+        "--add-headers", f"Origin:{origin}",
+        "-o", str(out_path),
+        m3u8,
+    ]
+    if progress:
+        progress.name = out_path.name
+        progress.watch_dir = job_dir   # ticker measures bytes/speed from the folder
+    proc = await asyncio.create_subprocess_exec(
+        *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
+    )
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.CancelledError:  # user pressed Cancel
+        proc.kill()
+        await proc.wait()
+        raise
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise TimeoutError("yt-dlp timed out.")
+    if proc.returncode != 0:
+        raise RuntimeError("yt-dlp failed:\n" + clean_error(out.decode("utf-8", "ignore")))
+
+
+async def download_kbj(
+    url: str, job_dir: Path, max_bytes: int, progress: Progress | None = None
+) -> list[Path]:
+    job_dir.mkdir(parents=True, exist_ok=True)
+    url = url.strip()
+
+    try:
+        m3u8, referer = await _find_m3u8(url)
+    except ImportError:
+        raise RuntimeError("playwright is not installed on the server (pip install playwright playwright-stealth).")
+    except Exception as exc:
+        msg = str(exc)
+        if "Executable doesn't exist" in msg:
+            raise RuntimeError(f"Browser missing on the server. Run: playwright install --with-deps {BROWSER}")
+        raise
+
+    out_path = job_dir / f"{_output_name(url)}.mp4"
+    await _run_ytdlp(m3u8, referer, out_path, job_dir, progress)
+
+    files = collect_files(job_dir, max_bytes)
+    if not files:
+        raise RuntimeError("Download finished but no file was produced (or it is over the size limit).")
+    return files
