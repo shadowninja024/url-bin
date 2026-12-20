@@ -3,6 +3,7 @@ import asyncio
 import os
 import re
 import sys
+import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
@@ -136,8 +137,11 @@ async def _run_ytdlp(
 # ---------------------------------------------------------------------------
 def _http_get(url: str, headers: dict[str, str]) -> bytes:
     req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        return resp.read()
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return resp.read()
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"HTTP {exc.code} for {url[:220]}") from None
 
 
 def _strip_junk(data: bytes) -> bytes:
@@ -238,7 +242,7 @@ async def download_kbj(
         try:
             await _download_stripped(m3u8, referer, out_path, job_dir, progress)
         except Exception as second_err:
-            raise RuntimeError(f"{first_err}\n\nFallback also failed: {second_err}")
+            raise RuntimeError(f"Fallback failed: {second_err}\n\nFirst attempt: {str(first_err)[-350:]}")
 
     files = collect_files(job_dir, max_bytes)
     if not files:
