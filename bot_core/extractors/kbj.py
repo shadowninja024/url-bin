@@ -3,9 +3,10 @@ import asyncio
 import os
 import re
 import sys
+import urllib.request
 import uuid
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from ..jobs import Progress
 from ._common import clean_error, collect_files
@@ -127,26 +128,28 @@ async def _run_ytdlp(
         raise RuntimeError("yt-dlp failed:\n" + clean_error(out.decode("utf-8", "ignore")))
 
 
-async def download_kbj(
-    url: str, job_dir: Path, max_bytes: int, progress: Progress | None = None
-) -> list[Path]:
-    job_dir.mkdir(parents=True, exist_ok=True)
-    url = url.strip()
+# ---------------------------------------------------------------------------
+# Fallback for streams whose segments start with a fake image header
+# (ffmpeg then thinks the video is a "webp" picture and finds no streams).
+# We download the segments ourselves, cut off the junk before the real
+# MPEG-TS data (0x47 sync bytes) and join them.
+# ---------------------------------------------------------------------------
+def _http_get(url: str, headers: dict[str, str]) -> bytes:
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        return resp.read()
 
-    try:
-        m3u8, referer = await _find_m3u8(url)
-    except ImportError:
-        raise RuntimeError("playwright is not installed on the server (pip install playwright playwright-stealth).")
-    except Exception as exc:
-        msg = str(exc)
-        if "Executable doesn't exist" in msg:
-            raise RuntimeError(f"Browser missing on the server. Run: playwright install --with-deps {BROWSER}")
-        raise
 
-    out_path = job_dir / f"{_output_name(url)}.mp4"
-    await _run_ytdlp(m3u8, referer, out_path, job_dir, progress)
+def _strip_junk(data: bytes) -> bytes:
+    """Remove bytes before the first valid MPEG-TS packet run (0x47 every 188 bytes)."""
+    limit = min(len(data), 64 * 1024)
+    for i in range(limit):
+        if data[i] == 0x47 and all(
+            j >= len(data) or data[j] == 0x47 for j in (i + 188, i + 376, i + 564)
+        ):
+            return data[i:]
+    return data
 
-    files = collect_files(job_dir, max_bytes)
-    if not files:
-        raise RuntimeError("Download finished but no file was produced (or it is over the size limit).")
-    return files
+
+async def _hls_segments(m3u8: str, headers: dict[str, str]) -> list[str]:
+    text = (await asyncio.to_thread(_http_get, m3u8,
