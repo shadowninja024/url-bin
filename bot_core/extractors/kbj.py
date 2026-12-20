@@ -144,14 +144,17 @@ def _http_get(url: str, headers: dict[str, str]) -> bytes:
         raise RuntimeError(f"HTTP {exc.code} for {url[:220]}") from None
 
 
-def _strip_junk(data: bytes) -> bytes:
-    """Remove bytes before the first valid MPEG-TS packet run (0x47 every 188 bytes)."""
+def _strip_junk(data: bytes) -> bytes | None:
+    """Cut off fake-image bytes before the first MPEG-TS packet run (0x47 every 188 bytes).
+
+    Returns None when the data contains no video (e.g. a tiny placeholder image).
+    """
     pos = data.find(b"\x47")
     while pos != -1:
-        if all(j >= len(data) or data[j] == 0x47 for j in (pos + 188, pos + 376, pos + 564)):
+        if pos + 564 <= len(data) and data[pos + 188] == 0x47 and data[pos + 376] == 0x47:
             return data[pos:]
         pos = data.find(b"\x47", pos + 1)
-    raise RuntimeError(f"Segment has no MPEG-TS video data (size {len(data)} bytes, starts with {data[:16].hex()})")
+    return None
 
 
 def _get_first_working(url: str, header_sets: list[dict[str, str]]) -> tuple[dict[str, str], bytes]:
@@ -206,15 +209,30 @@ async def _download_stripped(
         progress.watch_dir = job_dir
     headers, first = await asyncio.to_thread(_get_first_working, segments[0], header_sets)
     batch = 8  # segments fetched in parallel; written in order
+    kept = 0
     with ts_path.open("wb") as f:
-        f.write(_strip_junk(first))
+        def put(data: bytes) -> None:
+            nonlocal kept
+            clean = _strip_junk(data)
+            if clean:           # placeholder images / decoys are skipped
+                f.write(clean)
+                kept += 1
+
+        put(first)
         rest = segments[1:]
         for i in range(0, len(rest), batch):
             chunk = await asyncio.gather(
                 *[asyncio.to_thread(_http_get, u, headers) for u in rest[i : i + batch]]
             )
             for data in chunk:
-                f.write(_strip_junk(data))
+                put(data)
+
+    if kept == 0:
+        ts_path.unlink(missing_ok=True)
+        raise RuntimeError(
+            f"None of the {len(segments)} stream pieces contained video. "
+            f"First piece: {len(first)} bytes, starts with {first[:16].hex()}."
+        )
 
     proc = await asyncio.create_subprocess_exec(
         "ffmpeg", "-y", "-loglevel", "error", "-f", "mpegts", "-i", str(ts_path),
