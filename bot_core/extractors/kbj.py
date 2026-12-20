@@ -157,12 +157,18 @@ def _strip_junk(data: bytes) -> bytes | None:
     return None
 
 
-def _get_first_working(url: str, header_sets: list[dict[str, str]]) -> tuple[dict[str, str], bytes]:
-    """Try several header combinations (some CDNs 404 on the wrong Referer/Origin/Accept)."""
+def _fetch_any(url: str, header_sets: list[dict[str, str]], pref: list[int]) -> bytes:
+    """Fetch one piece; if the CDN rejects the headers, try the other header sets.
+
+    pref[0] remembers which header set worked last (shared between pieces).
+    """
+    order = [pref[0]] + [i for i in range(len(header_sets)) if i != pref[0]]
     last: Exception | None = None
-    for h in header_sets:
+    for i in order:
         try:
-            return h, _http_get(url, h)
+            data = _http_get(url, header_sets[i])
+            pref[0] = i
+            return data
         except RuntimeError as exc:
             last = exc
     raise last  # type: ignore[misc]
@@ -207,32 +213,38 @@ async def _download_stripped(
     if progress:
         progress.name = out_path.name
         progress.watch_dir = job_dir
-    headers, first = await asyncio.to_thread(_get_first_working, segments[0], header_sets)
-    batch = 8  # segments fetched in parallel; written in order
-    kept = 0
+    pref = [0]
+    batch = 8  # pieces fetched in parallel; written in order
+    video = images = failed = 0
+    errors: dict[str, int] = {}
+    sample = ""
     with ts_path.open("wb") as f:
-        def put(data: bytes) -> None:
-            nonlocal kept
-            clean = _strip_junk(data)
-            if clean:           # placeholder images / decoys are skipped
-                f.write(clean)
-                kept += 1
-
-        put(first)
-        rest = segments[1:]
-        for i in range(0, len(rest), batch):
-            chunk = await asyncio.gather(
-                *[asyncio.to_thread(_http_get, u, headers) for u in rest[i : i + batch]]
+        for i in range(0, len(segments), batch):
+            results = await asyncio.gather(
+                *[asyncio.to_thread(_fetch_any, u, header_sets, pref) for u in segments[i : i + batch]],
+                return_exceptions=True,
             )
-            for data in chunk:
-                put(data)
+            for res in results:
+                if isinstance(res, Exception):
+                    failed += 1
+                    key = str(res).split(" for ")[0][:40]
+                    errors[key] = errors.get(key, 0) + 1
+                    continue
+                clean = _strip_junk(res)
+                if clean:
+                    f.write(clean)
+                    video += 1
+                else:                       # placeholder image / decoy piece: skip
+                    images += 1
+                    sample = sample or f"{len(res)} bytes, starts with {res[:16].hex()}"
 
-    if kept == 0:
+    summary = (
+        f"{len(segments)} pieces: {video} video, {images} placeholder images"
+        f"{' (' + sample + ')' if sample else ''}, {failed} failed {errors if errors else ''}"
+    )
+    if video == 0 or failed > max(2, len(segments) // 50):   # tolerate a few bad pieces only
         ts_path.unlink(missing_ok=True)
-        raise RuntimeError(
-            f"None of the {len(segments)} stream pieces contained video. "
-            f"First piece: {len(first)} bytes, starts with {first[:16].hex()}."
-        )
+        raise RuntimeError("Stream has no usable video. " + summary)
 
     proc = await asyncio.create_subprocess_exec(
         "ffmpeg", "-y", "-loglevel", "error", "-f", "mpegts", "-i", str(ts_path),
