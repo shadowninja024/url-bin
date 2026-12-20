@@ -152,4 +152,95 @@ def _strip_junk(data: bytes) -> bytes:
 
 
 async def _hls_segments(m3u8: str, headers: dict[str, str]) -> list[str]:
-    text = (await asyncio.to_thread(_http_get, m3u8,
+    text = (await asyncio.to_thread(_http_get, m3u8, headers)).decode("utf-8", "ignore")
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if any(ln.startswith("#EXT-X-KEY") and "METHOD=NONE" not in ln for ln in lines):
+        raise RuntimeError("Stream is encrypted; fallback downloader can't handle it.")
+    if any(ln.startswith("#EXT-X-MAP") for ln in lines):
+        raise RuntimeError("fMP4 stream; fallback downloader can't handle it.")
+
+    if any(ln.startswith("#EXT-X-STREAM-INF") for ln in lines):  # master playlist: pick best variant
+        best_bw, best_url, bw = -1, "", 0
+        for ln in lines:
+            if ln.startswith("#EXT-X-STREAM-INF"):
+                m = re.search(r"BANDWIDTH=(\d+)", ln)
+                bw = int(m.group(1)) if m else 0
+            elif not ln.startswith("#") and bw >= best_bw:
+                best_bw, best_url = bw, urljoin(m3u8, ln)
+        return await _hls_segments(best_url, headers)
+
+    return [urljoin(m3u8, ln) for ln in lines if not ln.startswith("#")]
+
+
+async def _download_stripped(
+    m3u8: str, referer: str, out_path: Path, job_dir: Path, progress: Progress | None
+) -> None:
+    origin = "{0.scheme}://{0.netloc}".format(urlparse(referer))
+    headers = {"User-Agent": USER_AGENT, "Referer": referer, "Origin": origin}
+    segments = await _hls_segments(m3u8, headers)
+    if not segments:
+        raise RuntimeError("Playlist has no segments.")
+
+    ts_path = job_dir / "joined.ts"
+    if progress:
+        progress.name = out_path.name
+        progress.watch_dir = job_dir
+    batch = 8  # segments fetched in parallel; written in order
+    with ts_path.open("wb") as f:
+        for i in range(0, len(segments), batch):
+            chunk = await asyncio.gather(
+                *[asyncio.to_thread(_http_get, u, headers) for u in segments[i : i + batch]]
+            )
+            for data in chunk:
+                f.write(_strip_junk(data))
+
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-y", "-loglevel", "error", "-f", "mpegts", "-i", str(ts_path),
+        "-c", "copy", str(out_path),
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+    )
+    try:
+        out, _ = await proc.communicate()
+    except asyncio.CancelledError:
+        proc.kill()
+        await proc.wait()
+        raise
+    finally:
+        ts_path.unlink(missing_ok=True)
+    if proc.returncode != 0:
+        raise RuntimeError("ffmpeg remux failed:\n" + clean_error(out.decode("utf-8", "ignore")))
+
+
+async def download_kbj(
+    url: str, job_dir: Path, max_bytes: int, progress: Progress | None = None
+) -> list[Path]:
+    job_dir.mkdir(parents=True, exist_ok=True)
+    url = url.strip()
+
+    try:
+        m3u8, referer = await _find_m3u8(url)
+    except ImportError:
+        raise RuntimeError("playwright is not installed on the server (pip install playwright playwright-stealth).")
+    except Exception as exc:
+        msg = str(exc)
+        if "Executable doesn't exist" in msg:
+            raise RuntimeError(f"Browser missing on the server. Run: playwright install --with-deps {BROWSER}")
+        raise
+
+    out_path = job_dir / f"{_output_name(url)}.mp4"
+    try:
+        await _run_ytdlp(m3u8, referer, out_path, job_dir, progress)
+    except RuntimeError as first_err:
+        # clear partial files, then try the fake-header fallback
+        for f in job_dir.glob("*"):
+            if f.is_file():
+                f.unlink(missing_ok=True)
+        try:
+            await _download_stripped(m3u8, referer, out_path, job_dir, progress)
+        except Exception as second_err:
+            raise RuntimeError(f"{first_err}\n\nFallback also failed: {second_err}")
+
+    files = collect_files(job_dir, max_bytes)
+    if not files:
+        raise RuntimeError("Download finished but no file was produced (or it is over the size limit).")
+    return files
