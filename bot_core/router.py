@@ -1,4 +1,5 @@
 import os
+import re
 from enum import Enum
 from urllib.parse import urlparse
 
@@ -36,7 +37,11 @@ SOCIAL_DOMAINS = {
 }
 
 
-# Domains handled by the KBJ extractor, set in .env: KBJ_DOMAINS=example.com,other.com
+# KBJ page URLs end like ".../some-title_abc_123" (same pattern the extractor uses for file names)
+KBJ_PATH = re.compile(r"_\w+_\d+/?$")
+
+
+# Optional: force extra domains to the KBJ extractor via .env: KBJ_DOMAINS=example.com,other.com
 def _kbj_domains() -> set[str]:
     # read lazily: .env is loaded by main.py *after* this module is imported
     return {
@@ -72,5 +77,8 @@ def classify_url(url: str) -> SourceType:
 
     if _matches(host, SOCIAL_DOMAINS):
         return SourceType.SOCIAL
+
+    if KBJ_PATH.search(parsed.path):
+        return SourceType.KBJ
 
     return SourceType.DIRECT
