@@ -118,7 +118,12 @@ async def _rank_media(
     until those layers have had their chance, and known-short ones are
     a last resort.
     """
-    candidates = [u for u in media_urls if not is_ad_media(u)][:8]
+    junk = (".js", ".mjs", ".css", ".html", ".htm", ".json", ".xml", ".map")
+    candidates = [
+        u for u in media_urls
+        if not is_ad_media(u)
+        and not urlparse(u).path.lower().endswith(junk)
+    ][:8]
     print(f"[universal] rank candidates for {referer}: {candidates}", flush=True)
     if not candidates:
         return [], [], []
@@ -152,6 +157,16 @@ async def _verified(files: list[Path], errors: list[str], label: str) -> list[Pa
     layer gets its chance. Non-video results (image albums) and
     unprobeable files are accepted.
     """
+    junk_suffixes = {".js", ".mjs", ".css", ".html", ".htm", ".json", ".xml", ".map"}
+    junk = [f for f in files if f.suffix.lower() in junk_suffixes]
+    if junk:
+        print(f"[universal] {label}: rejecting junk files {[f.name for f in junk]}", flush=True)
+        for f in junk:
+            f.unlink(missing_ok=True)
+        files = [f for f in files if f not in junk]
+        if not files:
+            errors.append(f"{label}: only junk files (JS/CSS/HTML), rejected")
+            return None
     videos = [f for f in files if f.suffix.lower() in VIDEO_SUFFIXES]
     if not videos:
         return files
