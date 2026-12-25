@@ -138,8 +138,10 @@ def _cookie_header(domain: str = "borntobefuck.com") -> str | None:
     return "; ".join(pairs) or None
 
 
-async def _fetch_html(url: str, domain: str = "borntobefuck.com") -> str:
+async def _fetch_html(url: str, domain: str = "borntobefuck.com", referer: str = "") -> str:
     headers = {"User-Agent": USER_AGENT, "Accept-Language": "en-US,en;q=0.9"}
+    if referer:
+        headers["Referer"] = referer
     cookie = _cookie_header(domain)
     if cookie:
         headers["Cookie"] = cookie

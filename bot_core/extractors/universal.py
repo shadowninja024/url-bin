@@ -209,8 +209,14 @@ async def download_universal(
     except Exception as exc:
         errors.append(f"page fetch: {clean_error(str(exc), 250)}")
 
-    # 2) Embedded players (iframe / og:video), one level deep
-    for embed in embeds:
+    # 2) Embedded players (iframe / og:video), followed recursively:
+    # players often nest (site -> embed host -> player host -> m3u8)
+    visited_embeds: set[str] = set()
+
+    async def try_embed(embed: str, referer: str, depth: int) -> list[Path] | None:
+        if embed in visited_embeds or depth > 3:
+            return None
+        visited_embeds.add(embed)
         # 2a) yt-dlp knows most embed hosts
         try:
             files = await asyncio.to_thread(_ytdlp_extract, embed, job_dir, max_bytes, progress)
@@ -225,26 +231,40 @@ async def download_universal(
         _clear(job_dir)
         # 2b) scrape the embed page itself
         try:
-            embed_html = await _fetch_html(embed, domain=urlparse(embed).hostname or "")
-            embed_media, embed_unknown, embed_short = await _rank_media(
-                find_media_urls(embed_html, embed), embed
+            embed_html = await _fetch_html(
+                embed, domain=urlparse(embed).hostname or "", referer=referer
             )
-            unknown_fallback += [(u, embed) for u in embed_unknown]
-            short_fallback += [(u, embed) for u in embed_short]
-            for media_url in embed_media[:2]:
-                try:
-                    files = await _download_media(media_url, embed, title, job_dir, max_bytes, progress)
-                    verified = await _verified(files, errors, "embed scrape")
-                    if verified:
-                        return verified
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    errors.append(f"embed stream: {clean_error(str(exc), 200)}")
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            errors.append(f"embed fetch: {clean_error(str(exc), 200)}")
+            errors.append(f"embed fetch ({urlparse(embed).hostname}): {clean_error(str(exc), 200)}")
+            return None
+        embed_media, embed_unknown, embed_short = await _rank_media(
+            find_media_urls(embed_html, embed), embed
+        )
+        unknown_fallback.extend((u, embed) for u in embed_unknown)
+        short_fallback.extend((u, embed) for u in embed_short)
+        for media_url in embed_media[:2]:
+            try:
+                files = await _download_media(media_url, embed, title, job_dir, max_bytes, progress)
+                verified = await _verified(files, errors, "embed scrape")
+                if verified:
+                    return verified
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                errors.append(f"embed stream: {clean_error(str(exc), 200)}")
+        # 2c) nested player inside this embed
+        for sub_embed in find_embeds(embed_html, embed):
+            files = await try_embed(sub_embed, embed, depth + 1)
+            if files:
+                return files
+        return None
+
+    for embed in embeds:
+        files = await try_embed(embed, url, 1)
+        if files:
+            return files
 
     # 3) yt-dlp on the page (dedicated extractors + generic)
     try:
