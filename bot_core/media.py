@@ -19,6 +19,7 @@ class VideoInfo:
     width: int
     height: int
     thumb: Path | None
+    preview: Path | None = None
 
 
 async def _probe(path: Path) -> dict | None:
@@ -67,7 +68,19 @@ async def _ffmpeg(args: list[str], progress: Progress | None, duration: float) -
 
 
 async def _thumb(video: Path, duration: float) -> Path | None:
+    """Bunkr-style contact sheet: 4x4 grid of frames across the whole video."""
     out = video.parent / f".{video.stem}.thumb.jpg"
+    if duration >= 20:
+        start = duration * 0.02
+        span = duration * 0.96
+        vf = f"fps=16/{span:.3f},scale=320:-2,tile=4x4:margin=2:padding=2"
+        rc, _ = await _ffmpeg(
+            ["-ss", f"{start:.2f}", "-i", str(video), "-frames:v", "1",
+             "-vf", vf, "-q:v", "3", str(out)], None, 0,
+        )
+        if rc == 0 and out.exists() and out.stat().st_size > 0:
+            return out
+    # short video or contact sheet failed: single frame
     scale = "scale='if(gt(iw,ih),320,-2)':'if(gt(iw,ih),-2,320)'"
     for ts in (min(duration * 0.1, 10), 0):
         rc, _ = await _ffmpeg(["-ss", f"{ts:.2f}", "-i", str(video), "-frames:v", "1", "-vf", scale, "-q:v", "4", str(out)], None, 0)
@@ -118,4 +131,5 @@ async def prepare_video(path: Path, progress: Progress | None = None) -> VideoIn
     ov = next((s for s in out.get("streams", []) if s.get("codec_type") == "video"), v)
     w, h = _dims(ov)
     duration = float(out.get("format", {}).get("duration") or duration or 0)
-    return VideoInfo(final, int(duration), w, h, await _thumb(final, duration))
+    thumb = await _thumb(final, duration)
+    return VideoInfo(final, int(duration), w, h, thumb, thumb)
