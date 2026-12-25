@@ -37,7 +37,7 @@ from ..jobs import Progress
 from ._common import clean_error, collect_files, run_gallery_dl
 from .btbf import USER_AGENT, _download_media, _fetch_html, _page_title, find_media_urls, is_ad_media
 from .direct_url import download_direct
-from .kbj import _find_stream
+from .kbj import _find_streams
 from .social_ytdlp import _extract_sync as _ytdlp_extract
 
 IFRAME_RE = re.compile(r"""<iframe[^>]+src=["']([^"']+)["']""", re.I)
@@ -273,13 +273,26 @@ async def download_universal(
         errors.append(f"gallery-dl: {clean_error(str(exc), 200)}")
     _clear(job_dir)
 
-    # 5) Headless-browser stream sniffing (KBJ engine)
+    # 5) Headless-browser stream sniffing (KBJ engine). Collects every
+    # stream the player requests (ad first, real video after), then
+    # tries them duration-ranked and verified.
     try:
-        stream, referer, _kind = await _find_stream(url)
-        files = await _download_media(stream, referer, title, job_dir, max_bytes, progress)
-        verified = await _verified(files, errors, "browser sniff")
-        if verified:
-            return verified
+        sniffed = await _find_streams(url)
+        referer = sniffed[0][1] if sniffed else url
+        long_streams, unknown_streams, short_streams = await _rank_media(
+            [stream for stream, _ref, _kind in sniffed], referer
+        )
+        short_fallback += [(u, referer) for u in short_streams]
+        for stream in long_streams + unknown_streams:
+            try:
+                files = await _download_media(stream, referer, title, job_dir, max_bytes, progress)
+                verified = await _verified(files, errors, "browser sniff")
+                if verified:
+                    return verified
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                errors.append(f"browser sniff stream: {clean_error(str(exc), 200)}")
     except asyncio.CancelledError:
         raise
     except ImportError:

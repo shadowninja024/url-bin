@@ -84,11 +84,21 @@ async def _click_play(page, stop: asyncio.Future) -> None:
         await asyncio.sleep(4)
 
 
-async def _find_stream(url: str, timeout: int = 60) -> tuple[str, str, str]:
-    """Open the page, find the player, return (stream_url, referer, kind) with kind 'hls' or 'file'."""
+async def _find_streams(
+    url: str, timeout: int = 60, settle: int = 25
+) -> list[tuple[str, str, str]]:
+    """Open the page, find the player, collect every stream it requests.
+
+    Returns [(stream_url, referer, kind), ...] in request order. The
+    first stream is often a pre-roll ad, so after the first one shows
+    up we keep collecting for `settle` more seconds (aborting each
+    stream request, which usually makes the player skip to content).
+    """
     from playwright.async_api import async_playwright
 
-    found: asyncio.Future = asyncio.get_running_loop().create_future()
+    streams: list[tuple[str, str]] = []  # (url, kind)
+    first_found = asyncio.Event()
+    stop_clicking: asyncio.Future = asyncio.get_running_loop().create_future()
     seen: list[str] = []
 
     async with async_playwright() as pw:
@@ -104,10 +114,11 @@ async def _find_stream(url: str, timeout: int = 60) -> tuple[str, str, str]:
                     req = route.request
                     kind = _classify_request(req.url, req.resource_type)
                     if kind:
-                        if not found.done():
-                            found.set_result((req.url, kind))
+                        if req.url not in [u for u, _ in streams]:
+                            streams.append((req.url, kind))
+                            first_found.set()
                         await route.abort()
-                    elif found.done() or req.resource_type in BLOCKED_RESOURCES:
+                    elif req.resource_type in BLOCKED_RESOURCES:
                         await route.abort()
                     else:
                         if req.resource_type in ("xhr", "fetch", "websocket", "eventsource") and len(seen) < 12:
@@ -120,7 +131,7 @@ async def _find_stream(url: str, timeout: int = 60) -> tuple[str, str, str]:
 
             await page.goto(url, wait_until="domcontentloaded", timeout=45_000)
             referer = url
-            if not found.done():
+            if not streams:
                 # find the player iframe (main selector first, then looser ones); none = video is on the page itself
                 embed_url = ""
                 for sel in IFRAME_SELECTORS:
@@ -132,21 +143,31 @@ async def _find_stream(url: str, timeout: int = 60) -> tuple[str, str, str]:
                     if embed_url.startswith("http"):
                         break
                     embed_url = ""
-                if embed_url and not found.done():
+                if embed_url and not streams:
                     await page.goto(embed_url, wait_until="domcontentloaded", timeout=45_000, referer=url)
                     referer = embed_url
 
-            clicker = asyncio.create_task(_click_play(page, found))
+            clicker = asyncio.create_task(_click_play(page, stop_clicking))
             try:
-                stream, kind = await asyncio.wait_for(found, timeout=timeout)
+                await asyncio.wait_for(first_found.wait(), timeout=timeout)
             except asyncio.TimeoutError:
                 hint = "; ".join(seen[-6:]) or "none"
                 raise RuntimeError(f"No video stream was requested by the player (timed out). Page requests seen: {hint}")
-            return stream, referer, kind
+            # Keep collecting: the real stream often follows the ad.
+            await asyncio.sleep(settle)
+            return [(stream, referer, kind) for stream, kind in streams]
         finally:
+            if not stop_clicking.done():
+                stop_clicking.set_result(True)
             if clicker:
                 clicker.cancel()
             await browser.close()
+
+
+async def _find_stream(url: str, timeout: int = 60) -> tuple[str, str, str]:
+    """First stream only (KBJ/BTBF/BoldWebSeries behaviour)."""
+    streams = await _find_streams(url, timeout=timeout, settle=0)
+    return streams[0]
 
 
 async def _run_ytdlp(

@@ -11,9 +11,9 @@ from ._common import clean_error, collect_files, cookies_path, run_gallery_dl
 def _extract_sync(url: str, job_dir: Path, max_bytes: int, progress: Progress | None) -> list[Path]:
     # "?" = keep formats whose size is unknown (most sites don't report it)
     fmt = (
-        f"bv*[vcodec^=avc1][filesize?<={max_bytes}]+ba[ext=m4a][filesize?<={max_bytes}]"
-        f"/bestvideo[filesize?<={max_bytes}]+bestaudio[filesize?<={max_bytes}]"
-        f"/best[filesize?<={max_bytes}]/best"
+        f"bv*[vcodec^=avc1][filesize<=?{max_bytes}]+ba[ext=m4a][filesize<=?{max_bytes}]"
+        f"/bestvideo[filesize<=?{max_bytes}]+bestaudio[filesize<=?{max_bytes}]"
+        f"/best[filesize<=?{max_bytes}]/best"
     )
     ydl_opts: dict[str, Any] = {
         "outtmpl": str(job_dir / "%(title).80s-%(id)s.%(ext)s"),
