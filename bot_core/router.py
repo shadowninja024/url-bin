@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 class SourceType(str, Enum):
     TORRENT = "torrent"
     BUNKR = "bunkr"
+    BTBF = "btbf"
     KBJ = "kbj"
     SOCIAL = "social"
     DIRECT = "direct"
@@ -70,6 +71,9 @@ def classify_url(url: str) -> SourceType:
 
     if "bunkr" in host:
         return SourceType.BUNKR
+
+    if host == "borntobefuck.com" or host.endswith(".borntobefuck.com"):
+        return SourceType.BTBF
 
     kbj = _kbj_domains()
     if kbj and _matches(host, kbj):
