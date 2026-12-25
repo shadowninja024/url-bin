@@ -69,8 +69,29 @@ def _page_title(page_html: str, url: str) -> str:
     return f"btbf_{_video_id(url)}"
 
 
+# Ad networks / ad markers: media from these is an ad, not the video.
+AD_MEDIA_HINTS = (
+    "exoclick", "exosrv", "exdynsrv", "juicyads", "trafficjunky", "trafficstars",
+    "adsterra", "popads", "popcash", "doubleclick", "googlesyndication",
+    "adnxs", "adsrvr", "smartadserver", "adform", "criteo", "taboola",
+    "outbrain", "mgid", "revcontent", "adcash", "hilltopads", "clickadu",
+    "propellerads", "monetag", "yllix", "admaven", "ad-maven", "galaksion",
+    "plugrush", "eroadvertising", "twinred", "adnium", "syndication",
+    "adserver", "adnetwork", "adservice", "adskeeper", "adspyglass",
+    "vast", "vpaid", "preroll", "pre-roll", "midroll", "banner",
+    "advert", "sponsor", "popup", "popunder", "/ads/", "/ad/",
+)
+
+
+def is_ad_media(media_url: str) -> bool:
+    low = media_url.lower()
+    return any(hint in low for hint in AD_MEDIA_HINTS)
+
+
 def _media_score(media_url: str) -> int:
     low = media_url.lower()
+    if is_ad_media(media_url):
+        return -1000
     score = 0
     if ".m3u8" in low:
         score += 50

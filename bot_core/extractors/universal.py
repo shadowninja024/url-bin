@@ -6,7 +6,11 @@ social domains get their dedicated extractors, plain file links
 lands here. Layers, fastest first:
 
 1) Page scrape: fetch the HTML and look for embedded stream/file
-   links (.m3u8, .mpd, .mp4, .webm) -> download the best one.
+   links (.m3u8, .mpd, .mp4, .webm). Ad-network media is dropped
+   and candidates are duration-probed with ffprobe: ads/previews
+   are seconds long, the actual video is minutes, so only
+   known-long (or unprobeable) candidates are downloaded here;
+   short ones are kept only as a last-resort fallback.
 2) Embedded players: <iframe> embeds and og:video / twitter:player
    URLs are followed one level (yt-dlp knows most embed hosts like
    DoodStream/FileMoon/Streamtape; otherwise scrape the embed page).
@@ -31,7 +35,7 @@ import aiohttp
 
 from ..jobs import Progress
 from ._common import clean_error, collect_files, run_gallery_dl
-from .btbf import USER_AGENT, _download_media, _fetch_html, _page_title, find_media_urls
+from .btbf import USER_AGENT, _download_media, _fetch_html, _page_title, find_media_urls, is_ad_media
 from .direct_url import download_direct
 from .kbj import _find_stream
 from .social_ytdlp import _extract_sync as _ytdlp_extract
@@ -80,6 +84,44 @@ async def _head_content_type(url: str) -> str:
             return (resp.headers.get("Content-Type") or "").lower()
 
 
+# Ads/previews are seconds long; the actual video is usually minutes.
+# Anything probed shorter than this is treated as ad/preview and only
+# used as a last resort if every other layer fails.
+MIN_REAL_SECONDS = 40
+
+
+async def _probe_duration(media_url: str, referer: str) -> float | None:
+    """Duration in seconds via ffprobe, or None if it cannot be probed."""
+    headers = f"Referer: {referer}\r\nUser-Agent: {USER_AGENT}\r\n"
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ffprobe", "-v", "error", "-headers", headers,
+            "-show_entries", "format=duration", "-of", "csv=p=0", media_url,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=25)
+        return float(out.decode().strip().splitlines()[0])
+    except Exception:
+        return None
+
+
+async def _rank_media(media_urls: list[str], referer: str) -> tuple[list[str], list[str]]:
+    """Split candidates into (real-video candidates, short/ad fallback).
+
+    Ad-network media is dropped entirely. The rest are duration-probed:
+    known-long (>= MIN_REAL_SECONDS) first in original score order, then
+    unprobeable ones; known-short ones go to the fallback list.
+    """
+    candidates = [u for u in media_urls if not is_ad_media(u)][:8]
+    if not candidates:
+        return [], []
+    durations = await asyncio.gather(*(_probe_duration(u, referer) for u in candidates))
+    long_enough = [u for u, d in zip(candidates, durations) if d is not None and d >= MIN_REAL_SECONDS]
+    unknown = [u for u, d in zip(candidates, durations) if d is None]
+    short = [u for u, d in zip(candidates, durations) if d is not None and d < MIN_REAL_SECONDS]
+    return long_enough + unknown, short
+
+
 def _clear(job_dir: Path) -> None:
     for f in job_dir.glob("*"):
         if f.is_file():
@@ -95,13 +137,15 @@ async def download_universal(
     errors: list[str] = []
     title = "video"
     embeds: list[str] = []
+    short_fallback: list[tuple[str, str]] = []  # (media_url, referer) probed <40s
 
     # 1) Page scrape for embedded stream/file links
     try:
         page_html = await _fetch_html(url, domain=urlparse(url).hostname or "")
         title = _page_title(page_html, url)
         embeds = find_embeds(page_html, url)
-        media_urls = find_media_urls(page_html, url)
+        media_urls, short = await _rank_media(find_media_urls(page_html, url), url)
+        short_fallback += [(u, url) for u in short]
         for media_url in media_urls[:3]:
             try:
                 return await _download_media(media_url, url, title, job_dir, max_bytes, progress)
@@ -110,7 +154,7 @@ async def download_universal(
             except Exception as exc:
                 errors.append(f"embedded stream: {clean_error(str(exc), 250)}")
         if not media_urls:
-            errors.append("no stream link in page HTML")
+            errors.append("no real-video stream link in page HTML (only ads/previews or none)")
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -131,7 +175,9 @@ async def download_universal(
         # 2b) scrape the embed page itself
         try:
             embed_html = await _fetch_html(embed, domain=urlparse(embed).hostname or "")
-            for media_url in find_media_urls(embed_html, embed)[:2]:
+            embed_media, embed_short = await _rank_media(find_media_urls(embed_html, embed), embed)
+            short_fallback += [(u, embed) for u in embed_short]
+            for media_url in embed_media[:2]:
                 try:
                     return await _download_media(media_url, embed, title, job_dir, max_bytes, progress)
                 except asyncio.CancelledError:
@@ -181,6 +227,16 @@ async def download_universal(
             errors.append("browser missing on server: run playwright install --with-deps firefox")
         else:
             errors.append(f"browser sniff: {clean_error(msg, 250)}")
+
+    # 5b) Last resort: a short clip found earlier (may be a legit short
+    # video; only reached when every real-video layer above failed)
+    for media_url, referer in short_fallback[:2]:
+        try:
+            return await _download_media(media_url, referer, title, job_dir, max_bytes, progress)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            errors.append(f"short clip fallback: {clean_error(str(exc), 200)}")
 
     # 6) The URL itself is a file without an extension?
     try:
