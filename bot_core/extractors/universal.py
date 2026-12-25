@@ -105,21 +105,63 @@ async def _probe_duration(media_url: str, referer: str) -> float | None:
         return None
 
 
-async def _rank_media(media_urls: list[str], referer: str) -> tuple[list[str], list[str]]:
-    """Split candidates into (real-video candidates, short/ad fallback).
+async def _rank_media(
+    media_urls: list[str], referer: str
+) -> tuple[list[str], list[str], list[str]]:
+    """Split candidates into (known-long, unknown-duration, known-short).
 
-    Ad-network media is dropped entirely. The rest are duration-probed:
-    known-long (>= MIN_REAL_SECONDS) first in original score order, then
-    unprobeable ones; known-short ones go to the fallback list.
+    Ad-network media is dropped entirely. Only known-long candidates
+    (>= MIN_REAL_SECONDS) are trusted immediately: an ad whose URL has
+    no ad markers and cannot be probed remotely must not win over the
+    yt-dlp/browser layers, so unknown-duration candidates are deferred
+    until those layers have had their chance, and known-short ones are
+    a last resort.
     """
     candidates = [u for u in media_urls if not is_ad_media(u)][:8]
     if not candidates:
-        return [], []
+        return [], [], []
     durations = await asyncio.gather(*(_probe_duration(u, referer) for u in candidates))
     long_enough = [u for u, d in zip(candidates, durations) if d is not None and d >= MIN_REAL_SECONDS]
     unknown = [u for u, d in zip(candidates, durations) if d is None]
     short = [u for u, d in zip(candidates, durations) if d is not None and d < MIN_REAL_SECONDS]
-    return long_enough + unknown, short
+    return long_enough, unknown, short
+
+
+VIDEO_SUFFIXES = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v"}
+
+
+async def _probe_local_duration(path: Path) -> float | None:
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ffprobe", "-v", "error",
+            "-show_entries", "format=duration", "-of", "csv=p=0", str(path),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=30)
+        return float(out.decode().strip().splitlines()[0])
+    except Exception:
+        return None
+
+
+async def _verified(files: list[Path], errors: list[str], label: str) -> list[Path] | None:
+    """Reject a layer's result if it is only a short clip (ad/preview).
+
+    Returns the files to accept, or None (files deleted) so the next
+    layer gets its chance. Non-video results (image albums) and
+    unprobeable files are accepted.
+    """
+    videos = [f for f in files if f.suffix.lower() in VIDEO_SUFFIXES]
+    if not videos:
+        return files
+    durations = await asyncio.gather(*(_probe_local_duration(f) for f in videos))
+    if any(d is None or d >= MIN_REAL_SECONDS for d in durations):
+        return files
+    errors.append(
+        f"{label}: downloaded only a {max(durations):.0f}s clip (ad/preview), rejected"
+    )
+    for f in files:
+        f.unlink(missing_ok=True)
+    return None
 
 
 def _clear(job_dir: Path) -> None:
@@ -138,17 +180,22 @@ async def download_universal(
     title = "video"
     embeds: list[str] = []
     short_fallback: list[tuple[str, str]] = []  # (media_url, referer) probed <40s
+    unknown_fallback: list[tuple[str, str]] = []  # duration could not be probed
 
     # 1) Page scrape for embedded stream/file links
     try:
         page_html = await _fetch_html(url, domain=urlparse(url).hostname or "")
         title = _page_title(page_html, url)
         embeds = find_embeds(page_html, url)
-        media_urls, short = await _rank_media(find_media_urls(page_html, url), url)
+        media_urls, unknown, short = await _rank_media(find_media_urls(page_html, url), url)
+        unknown_fallback += [(u, url) for u in unknown]
         short_fallback += [(u, url) for u in short]
         for media_url in media_urls[:3]:
             try:
-                return await _download_media(media_url, url, title, job_dir, max_bytes, progress)
+                files = await _download_media(media_url, url, title, job_dir, max_bytes, progress)
+                verified = await _verified(files, errors, "page scrape")
+                if verified:
+                    return verified
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -166,7 +213,9 @@ async def download_universal(
         try:
             files = await asyncio.to_thread(_ytdlp_extract, embed, job_dir, max_bytes, progress)
             if files:
-                return files
+                verified = await _verified(files, errors, "embed yt-dlp")
+                if verified:
+                    return verified
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -175,11 +224,17 @@ async def download_universal(
         # 2b) scrape the embed page itself
         try:
             embed_html = await _fetch_html(embed, domain=urlparse(embed).hostname or "")
-            embed_media, embed_short = await _rank_media(find_media_urls(embed_html, embed), embed)
+            embed_media, embed_unknown, embed_short = await _rank_media(
+                find_media_urls(embed_html, embed), embed
+            )
+            unknown_fallback += [(u, embed) for u in embed_unknown]
             short_fallback += [(u, embed) for u in embed_short]
             for media_url in embed_media[:2]:
                 try:
-                    return await _download_media(media_url, embed, title, job_dir, max_bytes, progress)
+                    files = await _download_media(media_url, embed, title, job_dir, max_bytes, progress)
+                    verified = await _verified(files, errors, "embed scrape")
+                    if verified:
+                        return verified
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
@@ -193,8 +248,11 @@ async def download_universal(
     try:
         files = await asyncio.to_thread(_ytdlp_extract, url, job_dir, max_bytes, progress)
         if files:
-            return files
-        errors.append("yt-dlp produced no file")
+            verified = await _verified(files, errors, "yt-dlp")
+            if verified:
+                return verified
+        else:
+            errors.append("yt-dlp produced no file")
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -205,7 +263,9 @@ async def download_universal(
     try:
         files, gdl_err = await run_gallery_dl(url, job_dir, max_bytes, progress=progress)
         if files:
-            return files
+            verified = await _verified(files, errors, "gallery-dl")
+            if verified:
+                return verified
         errors.append(f"gallery-dl: {clean_error(gdl_err, 200) or 'no files'}")
     except asyncio.CancelledError:
         raise
@@ -216,7 +276,10 @@ async def download_universal(
     # 5) Headless-browser stream sniffing (KBJ engine)
     try:
         stream, referer, _kind = await _find_stream(url)
-        return await _download_media(stream, referer, title, job_dir, max_bytes, progress)
+        files = await _download_media(stream, referer, title, job_dir, max_bytes, progress)
+        verified = await _verified(files, errors, "browser sniff")
+        if verified:
+            return verified
     except asyncio.CancelledError:
         raise
     except ImportError:
@@ -227,6 +290,21 @@ async def download_universal(
             errors.append("browser missing on server: run playwright install --with-deps firefox")
         else:
             errors.append(f"browser sniff: {clean_error(msg, 250)}")
+
+    # 5a) Deferred unknown-duration candidates from the page/embeds:
+    # every smarter layer has failed, so try them now (verified, so a
+    # short ad still cannot be the final answer if a short-clip
+    # fallback or direct file remains)
+    for media_url, referer in unknown_fallback[:3]:
+        try:
+            files = await _download_media(media_url, referer, title, job_dir, max_bytes, progress)
+            verified = await _verified(files, errors, "deferred candidate")
+            if verified:
+                return verified
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            errors.append(f"deferred candidate: {clean_error(str(exc), 200)}")
 
     # 5b) Last resort: a short clip found earlier (may be a legit short
     # video; only reached when every real-video layer above failed)
