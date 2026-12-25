@@ -35,7 +35,9 @@ def _extract_sync(url: str, job_dir: Path, max_bytes: int, progress: Progress | 
         progress.done = int(d.get("downloaded_bytes") or 0)
 
     ydl_opts["progress_hooks"] = [hook]
-    try:  # browser TLS fingerprint; helps sites that block plain clients
+    try:  # browser TLS fingerprint; only when curl_cffi is installed,
+        # otherwise yt-dlp errors out instead of downloading
+        import curl_cffi  # noqa: F401
         from yt_dlp.networking.impersonate import ImpersonateTarget
 
         ydl_opts["impersonate"] = ImpersonateTarget.from_str("chrome")
