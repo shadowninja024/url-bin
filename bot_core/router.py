@@ -12,6 +12,7 @@ class SourceType(str, Enum):
     KBJ = "kbj"
     SOCIAL = "social"
     DIRECT = "direct"
+    UNIVERSAL = "universal"
     UNKNOWN = "unknown"
 
 
@@ -41,6 +42,14 @@ SOCIAL_DOMAINS = {
 
 # KBJ page URLs end like ".../some-title_abc_123" (same pattern the extractor uses for file names)
 KBJ_PATH = re.compile(r"_\w+_\d+/?$")
+
+# Plain file links go straight to the direct downloader; every other
+# page link falls through to the universal extractor.
+FILE_EXTENSIONS = (
+    ".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".mp3", ".m4a", ".flac",
+    ".wav", ".ogg", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".zip", ".rar",
+    ".7z", ".tar", ".gz", ".pdf", ".apk", ".exe", ".iso", ".bin",
+)
 
 
 # Optional: force extra domains to the KBJ extractor via .env: KBJ_DOMAINS=example.com,other.com
@@ -89,4 +98,7 @@ def classify_url(url: str) -> SourceType:
     if KBJ_PATH.search(parsed.path):
         return SourceType.KBJ
 
-    return SourceType.DIRECT
+    if parsed.path.lower().endswith(FILE_EXTENSIONS):
+        return SourceType.DIRECT
+
+    return SourceType.UNIVERSAL

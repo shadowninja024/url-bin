@@ -22,6 +22,7 @@ from bot_core.extractors import (
     download_kbj,
     download_social,
     download_torrent,
+    download_universal,
 )
 from bot_core.jobs import JOBS, Job, Progress, human_size, human_time
 from bot_core.media import VIDEO_EXTS, prepare_video
@@ -45,7 +46,7 @@ ALLOWED_USERS = {
 URL_PATTERN = re.compile(r"(https?://\S+|magnet:\?\S+)", re.IGNORECASE)
 EDIT_INTERVAL = 3  # base seconds between progress-message edits (auto-slows with more active jobs)
 MAX_LINKS_PER_MESSAGE = int(os.getenv("MAX_LINKS_PER_MESSAGE", "25"))
-CANCELLABLE = {SourceType.TORRENT, SourceType.DIRECT, SourceType.BUNKR, SourceType.BTBF, SourceType.BOLDWEBSERIES, SourceType.KBJ}
+CANCELLABLE = {SourceType.TORRENT, SourceType.DIRECT, SourceType.BUNKR, SourceType.BTBF, SourceType.BOLDWEBSERIES, SourceType.KBJ, SourceType.UNIVERSAL}
 _ids = count(1)
 _tasks: set[asyncio.Task] = set()  # keep references so background jobs aren't garbage-collected
 
@@ -156,6 +157,8 @@ async def run_extractor(source_type: SourceType, target: str, job_dir: Path, p: 
         return await download_social(target, job_dir, MAX_FILE_BYTES, progress=p)
     if source_type == SourceType.DIRECT:
         return await download_direct(target, job_dir, MAX_FILE_BYTES, progress=p)
+    if source_type == SourceType.UNIVERSAL:
+        return await download_universal(target, job_dir, MAX_FILE_BYTES, progress=p)
     raise ValueError(f"Unsupported source type: {source_type}")
 
 
@@ -169,6 +172,7 @@ def describe(source_type: SourceType, target: str) -> str:
         SourceType.KBJ: f"KBJ link ({host})",
         SourceType.SOCIAL: f"Social media link ({host})",
         SourceType.DIRECT: f"Direct link ({host})",
+        SourceType.UNIVERSAL: f"Universal link ({host})",
     }.get(source_type, "Link")
 
 

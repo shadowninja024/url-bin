@@ -99,8 +99,8 @@ def find_media_urls(page_html: str, base_url: str) -> list[str]:
     return sorted(found, key=_media_score, reverse=True)
 
 
-def _cookie_header() -> str | None:
-    """Netscape cookies.txt -> Cookie header for borntobefuck.com, if present."""
+def _cookie_header(domain: str = "borntobefuck.com") -> str | None:
+    """Netscape cookies.txt -> Cookie header for `domain`, if present."""
     path = cookies_path()
     if not path:
         return None
@@ -110,16 +110,16 @@ def _cookie_header() -> str | None:
             if not line or line.startswith("#"):
                 continue
             parts = line.split("\t")
-            if len(parts) >= 7 and "borntobefuck" in parts[0]:
+            if len(parts) >= 7 and domain and domain in parts[0].lstrip("."):
                 pairs.append(f"{parts[5]}={parts[6]}")
     except OSError:
         return None
     return "; ".join(pairs) or None
 
 
-async def _fetch_html(url: str) -> str:
+async def _fetch_html(url: str, domain: str = "borntobefuck.com") -> str:
     headers = {"User-Agent": USER_AGENT, "Accept-Language": "en-US,en;q=0.9"}
-    cookie = _cookie_header()
+    cookie = _cookie_header(domain)
     if cookie:
         headers["Cookie"] = cookie
     timeout = aiohttp.ClientTimeout(total=60, sock_connect=20, sock_read=30)
