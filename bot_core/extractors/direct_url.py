@@ -1,3 +1,4 @@
+import asyncio
 import re
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -27,6 +28,7 @@ async def download_direct(
     max_bytes: int,
     headers: dict[str, str] | None = None,
     progress: Progress | None = None,
+    _parallel_tried: bool = False,
 ) -> list[Path]:
     job_dir.mkdir(parents=True, exist_ok=True)
     timeout = aiohttp.ClientTimeout(total=1800, sock_connect=30, sock_read=120)
@@ -53,6 +55,27 @@ async def download_direct(
                 progress.name, progress.done = filename, 0
                 progress.total = resp.content_length or 0
 
+            # Large file + range support: 4 parallel connections beat
+            # one slow connection (many CDNs throttle per-connection).
+            total = resp.content_length or 0
+            if not _parallel_tried and total >= 8 * 1024 * 1024 and "bytes" in (
+                resp.headers.get("Accept-Ranges") or ""
+            ).lower():
+                final_url = str(resp.url)
+                resp.close()
+                try:
+                    await _download_parallel(
+                        session, final_url, out_path, total, progress
+                    )
+                    return [out_path]
+                except asyncio.CancelledError:
+                    out_path.unlink(missing_ok=True)
+                    raise
+                except Exception:
+                    out_path.unlink(missing_ok=True)
+                    # fall through to the single-connection download
+                    return await download_direct(url, job_dir, max_bytes, headers, progress, _parallel_tried=True)
+
             try:
                 with out_path.open("wb") as f:
                     async for chunk in resp.content.iter_chunked(1024 * 1024):
@@ -69,3 +92,43 @@ async def download_direct(
                 raise
 
     return [out_path] if out_path.exists() else []
+
+
+async def _download_parallel(session, url, out_path, total, progress, workers=4):
+    part_size = (total + workers - 1) // workers
+    ranges = [
+        (i * part_size, min(total - 1, (i + 1) * part_size - 1))
+        for i in range(workers)
+        if i * part_size < total
+    ]
+    done = [0]
+
+    async def fetch_part(index, start, end):
+        part_path = out_path.with_suffix(out_path.suffix + f".part{index}")
+        async with session.get(
+            url, headers={"Range": f"bytes={start}-{end}"}
+        ) as resp:
+            if resp.status != 206:
+                raise RuntimeError(f"range request refused ({resp.status})")
+            with part_path.open("wb") as f:
+                async for chunk in resp.content.iter_chunked(1024 * 1024):
+                    f.write(chunk)
+                    done[0] += len(chunk)
+                    if progress:
+                        progress.done = done[0]
+        if part_path.stat().st_size != end - start + 1:
+            raise RuntimeError("range part size mismatch")
+        return part_path
+
+    parts = await asyncio.gather(
+        *(fetch_part(i, a, b) for i, (a, b) in enumerate(ranges))
+    )
+    try:
+        with out_path.open("wb") as out:
+            for part in parts:
+                with part.open("rb") as f:
+                    while chunk := f.read(1024 * 1024):
+                        out.write(chunk)
+    finally:
+        for part in parts:
+            part.unlink(missing_ok=True)

@@ -24,6 +24,8 @@ def _extract_sync(url: str, job_dir: Path, max_bytes: int, progress: Progress | 
         "no_warnings": True,
         "max_filesize": max_bytes,
         "retries": 3,
+        "concurrent_fragment_downloads": 8,
+        "http_chunk_size": 10 * 1024 * 1024,
         # YouTube needs a JS runtime for signatures; use whichever is installed
         "js_runtimes": {"deno": {}, "node": {}},
     }
