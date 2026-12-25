@@ -15,6 +15,7 @@ from pyrogram.errors import FloodWait
 from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from bot_core.extractors import (
+    download_boldwebseries,
     download_btbf,
     download_bunkr,
     download_direct,
@@ -44,7 +45,7 @@ ALLOWED_USERS = {
 URL_PATTERN = re.compile(r"(https?://\S+|magnet:\?\S+)", re.IGNORECASE)
 EDIT_INTERVAL = 3  # base seconds between progress-message edits (auto-slows with more active jobs)
 MAX_LINKS_PER_MESSAGE = int(os.getenv("MAX_LINKS_PER_MESSAGE", "25"))
-CANCELLABLE = {SourceType.TORRENT, SourceType.DIRECT, SourceType.BUNKR, SourceType.BTBF, SourceType.KBJ}
+CANCELLABLE = {SourceType.TORRENT, SourceType.DIRECT, SourceType.BUNKR, SourceType.BTBF, SourceType.BOLDWEBSERIES, SourceType.KBJ}
 _ids = count(1)
 _tasks: set[asyncio.Task] = set()  # keep references so background jobs aren't garbage-collected
 
@@ -147,6 +148,8 @@ async def run_extractor(source_type: SourceType, target: str, job_dir: Path, p: 
         return await download_bunkr(target, job_dir, MAX_FILE_BYTES, progress=p)
     if source_type == SourceType.BTBF:
         return await download_btbf(target, job_dir, MAX_FILE_BYTES, progress=p)
+    if source_type == SourceType.BOLDWEBSERIES:
+        return await download_boldwebseries(target, job_dir, MAX_FILE_BYTES, progress=p)
     if source_type == SourceType.KBJ:
         return await download_kbj(target, job_dir, MAX_FILE_BYTES, progress=p)
     if source_type == SourceType.SOCIAL:
@@ -162,6 +165,7 @@ def describe(source_type: SourceType, target: str) -> str:
         SourceType.TORRENT: "Torrent / magnet link",
         SourceType.BUNKR: "Bunkr link",
         SourceType.BTBF: "BornToBeFuck link",
+        SourceType.BOLDWEBSERIES: "BoldWebSeries link",
         SourceType.KBJ: f"KBJ link ({host})",
         SourceType.SOCIAL: f"Social media link ({host})",
         SourceType.DIRECT: f"Direct link ({host})",

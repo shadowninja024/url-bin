@@ -8,6 +8,7 @@ class SourceType(str, Enum):
     TORRENT = "torrent"
     BUNKR = "bunkr"
     BTBF = "btbf"
+    BOLDWEBSERIES = "boldwebseries"
     KBJ = "kbj"
     SOCIAL = "social"
     DIRECT = "direct"
@@ -74,6 +75,9 @@ def classify_url(url: str) -> SourceType:
 
     if host == "borntobefuck.com" or host.endswith(".borntobefuck.com"):
         return SourceType.BTBF
+
+    if host == "boldwebseries.com" or host.endswith(".boldwebseries.com"):
+        return SourceType.BOLDWEBSERIES
 
     kbj = _kbj_domains()
     if kbj and _matches(host, kbj):
