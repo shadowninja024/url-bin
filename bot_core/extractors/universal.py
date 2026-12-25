@@ -235,6 +235,7 @@ async def download_universal(
             embed_html = await _fetch_html(
                 embed, domain=urlparse(embed).hostname or "", referer=referer
             )
+            print(f"[universal] embed {embed} html={len(embed_html)} bytes", flush=True)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

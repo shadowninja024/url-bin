@@ -122,6 +122,12 @@ _B64_RE = re.compile(r"[A-Za-z0-9+/=_-]{24,4000}")
 _KVS_RE = re.compile(
     r"""(?:video_url|video_alt_url|video_url_text)\s*[:=]\s*['"]([^'"]+)['"]""", re.I
 )
+# Player config values (JWPlayer/Video.js/Clappr/FluidPlayer/hdplayer):
+# file:"https://host/m3u/<hash>" often has NO .m3u8 extension.
+_CONFIG_FILE_RE = re.compile(
+    r"""["']?(?:file|src|source|hls|stream|playlist)["']?\s*[:=]\s*["']((?:https?:)?//[^"']+|/[^"']+)["']""",
+    re.I,
+)
 
 
 def _unpack_packed(text: str) -> list[str]:
@@ -199,6 +205,16 @@ def find_media_urls(page_html: str, base_url: str) -> list[str]:
                 found.append(absolute)
         for kvs in _KVS_RE.findall(layer):
             absolute = urljoin(base_url, kvs.strip())
+            if absolute.startswith("http") and absolute not in found:
+                found.append(absolute)
+        for cfg in _CONFIG_FILE_RE.findall(layer):
+            cfg = cfg.strip()
+            # skip images/subtitles/posters that share the same keys
+            if cfg.lower().split("?")[0].endswith(
+                (".jpg", ".jpeg", ".png", ".gif", ".webp", ".vtt", ".srt", ".css", ".js")
+            ):
+                continue
+            absolute = urljoin(base_url, cfg)
             if absolute.startswith("http") and absolute not in found:
                 found.append(absolute)
     return sorted(found, key=_media_score, reverse=True)
