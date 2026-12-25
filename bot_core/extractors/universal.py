@@ -61,6 +61,7 @@ def find_embeds(page_html: str, base_url: str) -> list[str]:
     for pattern in META_EMBED_RES:
         candidates += pattern.findall(text)
     candidates += IFRAME_RE.findall(text)
+    candidates += re.findall(r"""https?://[^\s"'<>\\]+/embed/[^\s"'<>\\]+""", text)
     embeds: list[str] = []
     for candidate in candidates:
         absolute = urljoin(base_url, candidate.strip())

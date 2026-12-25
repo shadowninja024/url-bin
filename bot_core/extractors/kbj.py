@@ -71,6 +71,12 @@ async def _click_play(page, stop: asyncio.Future) -> None:
     await asyncio.sleep(3)
     while not stop.done():
         for frame in page.frames:
+            try:  # age-gate / consent walls
+                await frame.get_by_text(
+                    re.compile(r"i am (over )?18|enter|agree|continue|yes,? i", re.I)
+                ).first.click(timeout=500)
+            except Exception:
+                pass
             for sel in PLAY_SELECTORS:
                 try:
                     await frame.click(sel, timeout=600, force=True)

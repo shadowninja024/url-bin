@@ -35,6 +35,12 @@ def _extract_sync(url: str, job_dir: Path, max_bytes: int, progress: Progress | 
         progress.done = int(d.get("downloaded_bytes") or 0)
 
     ydl_opts["progress_hooks"] = [hook]
+    try:  # browser TLS fingerprint; helps sites that block plain clients
+        from yt_dlp.networking.impersonate import ImpersonateTarget
+
+        ydl_opts["impersonate"] = ImpersonateTarget.from_str("chrome")
+    except Exception:
+        pass
     cookies = cookies_path()
     if cookies:
         ydl_opts["cookiefile"] = str(cookies)

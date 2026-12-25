@@ -22,6 +22,8 @@ Known site limits (not fixable in code):
   (same one the social extractor uses) is sent with page requests.
 """
 import asyncio
+import base64
+import codecs
 import html as html_lib
 import re
 from pathlib import Path
@@ -108,15 +110,97 @@ def _media_score(media_url: str) -> int:
     return score
 
 
+# --- Generic stream de-obfuscation -------------------------------------
+# Complex sites hide the stream URL: packed JS, base64, \x/\u escapes,
+# URL-encoding, reversed strings, ROT13, KVS flashvars. Decode every
+# layer we recognise and search the result too.
+_PACKER_RE = re.compile(
+    r"eval\(function\(p,a,c,k,e,[dr]\)\{.*?\}\('(.*?)',(\d+),(\d+),'([^']*)'\.split\('\|'\)",
+    re.S,
+)
+_B64_RE = re.compile(r"[A-Za-z0-9+/=_-]{24,4000}")
+_KVS_RE = re.compile(
+    r"""(?:video_url|video_alt_url|video_url_text)\s*[:=]\s*['"]([^'"]+)['"]""", re.I
+)
+
+
+def _unpack_packed(text: str) -> list[str]:
+    out = []
+    for packed, radix_s, _count, keywords_s in _PACKER_RE.findall(text):
+        try:
+            radix = int(radix_s)
+            keywords = keywords_s.split("|")
+
+            def repl(match: re.Match) -> str:
+                token = match.group(0)
+                try:
+                    idx = int(token, radix)
+                except ValueError:
+                    return token
+                return keywords[idx] if idx < len(keywords) and keywords[idx] else token
+
+            out.append(re.sub(r"\b\w+\b", repl, packed.replace("\\'", "'")))
+        except Exception:
+            continue
+    return out
+
+
+def _deobfuscated_texts(text: str) -> list[str]:
+    texts = [text]
+    # \uXXXX and \xXX escapes
+    if "\\u" in text or "\\x" in text:
+        texts.append(re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), text))
+        texts.append(re.sub(r"\\x([0-9a-fA-F]{2})", lambda m: chr(int(m.group(1), 16)), text))
+    # URL-encoded URLs
+    if "%3A%2F%2F" in text.upper():
+        texts.append(unquote(text))
+    # ROT13 (uggc = http)
+    if "uggc" in text:
+        texts.append(codecs.decode(text, "rot_13"))
+    # reversed quoted strings (…8u3m. / 4pm.)
+    for quoted in re.findall(r"""['"]([^'"]{20,500})['"]""", text):
+        if "8u3m." in quoted or "4pm." in quoted:
+            texts.append(quoted[::-1])
+    # base64 blobs (atob("...") and bare encoded URLs)
+    decoded = 0
+    for blob in _B64_RE.findall(text):
+        if decoded >= 60:
+            break
+        candidate = blob.strip()
+        if len(candidate) % 4 == 1:
+            continue
+        try:
+            raw = base64.b64decode(candidate + "=" * (-len(candidate) % 4), validate=False)
+            plain = raw.decode("utf-8", "strict")
+        except Exception:
+            continue
+        if "http" in plain or ".m3u8" in plain or ".mp4" in plain:
+            texts.append(plain)
+            decoded += 1
+    # Dean Edwards packed JS
+    texts.extend(_unpack_packed(text))
+    return texts
+
+
 def find_media_urls(page_html: str, base_url: str) -> list[str]:
-    """All stream/file links embedded in the page, best first."""
+    """All stream/file links embedded in the page, best first.
+
+    Searches the raw HTML plus de-obfuscated layers (packed JS,
+    base64, escapes, ROT13, reversed, URL-encoded) and KVS flashvars
+    (video_url may be an extensionless get_file path).
+    """
     text = html_lib.unescape(page_html).replace("\\/", "/")
     found: list[str] = []
-    for match in MEDIA_RE.finditer(text):
-        candidate = match.group(0).rstrip(").,;")
-        absolute = urljoin(base_url, candidate)
-        if absolute.startswith("http") and absolute not in found:
-            found.append(absolute)
+    for layer in _deobfuscated_texts(text):
+        for match in MEDIA_RE.finditer(layer):
+            candidate = match.group(0).rstrip(").,;")
+            absolute = urljoin(base_url, candidate)
+            if absolute.startswith("http") and absolute not in found:
+                found.append(absolute)
+        for kvs in _KVS_RE.findall(layer):
+            absolute = urljoin(base_url, kvs.strip())
+            if absolute.startswith("http") and absolute not in found:
+                found.append(absolute)
     return sorted(found, key=_media_score, reverse=True)
 
 
@@ -143,8 +227,8 @@ async def _fetch_html(url: str, domain: str = "borntobefuck.com", referer: str =
     if referer:
         headers["Referer"] = referer
     cookie = _cookie_header(domain)
-    if cookie:
-        headers["Cookie"] = cookie
+    gate = "age_verified=1; adult=1; consent=1; agegate=1"
+    headers["Cookie"] = f"{cookie}; {gate}" if cookie else gate
     timeout = aiohttp.ClientTimeout(total=60, sock_connect=20, sock_read=30)
     async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
         async with session.get(url, allow_redirects=True) as resp:
