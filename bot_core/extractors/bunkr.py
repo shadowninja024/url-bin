@@ -1,11 +1,36 @@
+"""Bunkr extractor (fixed 2026-12-25: CDN "Connection refused" handling).
+
+What changed vs the previous version:
+- Forces IPv4 everywhere (gallery-dl --force-ipv4 + aiohttp AF_INET).
+  Bunkr CDN hosts sometimes publish an IPv6 address that refuses
+  connections while IPv4 works fine.
+- Retries up to 3 times, re-resolving a FRESH CDN link each attempt
+  (Bunkr rotates CDN hosts; a dead/refusing host may be replaced).
+- Album downloads keep files that already succeeded and only retry
+  the missing ones, instead of wiping everything and starting over.
+  If some files still fail after all retries, the ones that did
+  download are returned instead of failing the whole job.
+- The final error names the CDN host(s) that refused, so you can tell
+  "this file's server is down" apart from "Bunkr is blocking my VPS IP".
+- Optional escape hatch: set BUNKR_PROXY=http://user:pass@host:port in
+  .env to route Bunkr downloads through a proxy (only needed if Bunkr
+  blocks the VPS IP itself; a VPN running ON the same VPS won't help,
+  it has the same IP).
+- Cancel button works during Bunkr downloads (CancelledError is no
+  longer swallowed by the fallback handler).
+"""
 import asyncio
+import os
+import socket
 import sys
 from pathlib import Path
 from urllib.parse import urlparse
 
+import aiohttp
+
 from ..jobs import Progress
-from ._common import clean_error, cookies_path, run_gallery_dl
-from .direct_url import download_direct
+from ._common import clean_error, collect_files, cookies_path
+from .direct_url import _safe_filename
 
 MEDIA_EXTENSIONS = (
     ".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v",
@@ -13,57 +38,188 @@ MEDIA_EXTENSIONS = (
     ".zip", ".rar", ".7z",
 )
 
+ATTEMPTS = 3
+RETRY_DELAYS = (5, 15)  # seconds before attempt 2 and 3
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+)
+
+
+def _proxy() -> str | None:
+    return os.getenv("BUNKR_PROXY", "").strip() or None
+
+
+def _referer(url: str) -> str:
+    p = urlparse(url)
+    return f"{p.scheme}://{p.netloc}/" if p.netloc else "https://bunkr.cr/"
+
 
 async def _resolve_urls(url: str) -> list[str]:
-    """Ask gallery-dl for the real CDN links only (no download) so we can show a real progress bar."""
-    cmd = [sys.executable, "-m", "gallery_dl", "-g", url]
+    """Ask gallery-dl for the real CDN links only (no download)."""
+    cmd = [sys.executable, "-m", "gallery_dl", "--force-ipv4", "-g", url]
     cookies = cookies_path()
     if cookies:
-        cmd[3:3] = ["--cookies", str(cookies)]
+        cmd[4:4] = ["--cookies", str(cookies)]
+    if _proxy():
+        cmd[4:4] = ["--proxy", _proxy()]
     proc = await asyncio.create_subprocess_exec(
-        *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
+        *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
     )
-    out, _ = await asyncio.wait_for(proc.communicate(), timeout=90)
-    return [ln.strip() for ln in out.decode("utf-8", "ignore").splitlines() if ln.strip().startswith("http")]
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=90)
+    except (asyncio.TimeoutError, asyncio.CancelledError):
+        proc.kill()
+        await proc.wait()
+        raise
+    links = [
+        ln.strip()
+        for ln in out.decode("utf-8", "ignore").splitlines()
+        if ln.strip().startswith("http")
+    ]
+    if not links:
+        detail = clean_error(err.decode("utf-8", "ignore"), 400)
+        raise RuntimeError(f"gallery-dl could not resolve this Bunkr link. {detail}".strip())
+    return links
+
+
+async def _download_cdn(
+    link: str,
+    job_dir: Path,
+    max_bytes: int,
+    referer: str,
+    progress: Progress | None = None,
+) -> Path:
+    """Download one CDN link over IPv4 with a real progress bar."""
+    timeout = aiohttp.ClientTimeout(total=1800, sock_connect=30, sock_read=120)
+    connector = aiohttp.TCPConnector(family=socket.AF_INET)  # IPv4 only
+    headers = {"User-Agent": USER_AGENT, "Referer": referer}
+    async with aiohttp.ClientSession(
+        timeout=timeout, headers=headers, connector=connector
+    ) as session:
+        async with session.get(link, allow_redirects=True, proxy=_proxy()) as resp:
+            resp.raise_for_status()
+            if resp.content_length and resp.content_length > max_bytes:
+                raise ValueError(
+                    f"Remote file is too large ({resp.content_length / (1024**3):.2f} GB > 2.00 GB limit)."
+                )
+            filename = _safe_filename(str(resp.url), resp.headers.get("Content-Disposition"))
+            out_path = job_dir / filename
+            written = 0
+            if progress:
+                progress.name, progress.done = filename, 0
+                progress.total = resp.content_length or 0
+            try:
+                with out_path.open("wb") as f:
+                    async for chunk in resp.content.iter_chunked(1024 * 1024):
+                        if not chunk:
+                            continue
+                        written += len(chunk)
+                        if written > max_bytes:
+                            raise ValueError("Download exceeded the 2 GB file size limit and was stopped.")
+                        f.write(chunk)
+                        if progress:
+                            progress.done = written
+            except BaseException:
+                out_path.unlink(missing_ok=True)
+                raise
+    return out_path
+
+
+async def _gallery_dl_fallback(
+    url: str, job_dir: Path, max_bytes: int, progress: Progress | None = None
+) -> tuple[list[Path], str]:
+    """Plain gallery-dl download (IPv4, fewer retries so it fails fast)."""
+    cmd = [
+        sys.executable, "-m", "gallery_dl",
+        "--force-ipv4",
+        "--retries", "2",
+        "-D", str(job_dir),
+        "--filesize-max", str(max_bytes),
+        "--no-skip",
+    ]
+    cookies = cookies_path()
+    if cookies:
+        cmd += ["--cookies", str(cookies)]
+    if _proxy():
+        cmd += ["--proxy", _proxy()]
+    cmd.append(url)
+    if progress:
+        progress.watch_dir = job_dir
+    proc = await asyncio.create_subprocess_exec(
+        *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+    )
+    try:
+        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=1800)
+    except (asyncio.TimeoutError, asyncio.CancelledError):
+        proc.kill()
+        await proc.wait()
+        raise
+    return collect_files(job_dir, max_bytes), clean_error(stderr.decode("utf-8", "ignore"))
 
 
 async def download_bunkr(
     url: str, job_dir: Path, max_bytes: int, progress: Progress | None = None
 ) -> list[Path]:
-    """Bunkr file (/f/, /v/, /i/, /d/) or album (/a/).
-
-    1) gallery-dl -g resolves the CDN link(s) -> we download them ourselves (real % / speed / ETA).
-    2) If that fails for any reason, fall back to a plain gallery-dl download (size/speed only).
-    """
+    """Bunkr file (/f/, /v/, /i/, /d/) or album (/a/)."""
     job_dir.mkdir(parents=True, exist_ok=True)
+    referer = _referer(url)
 
-    try:
-        links = await _resolve_urls(url)
-        files: list[Path] = []
-        for i, link in enumerate(links, 1):
-            got = await download_direct(
-                link, job_dir, max_bytes, headers={"Referer": "https://bunkr.cr/"}, progress=progress
-            )
-            files += got
-            if progress and len(links) > 1:
-                progress.name = f"({i}/{len(links)}) {progress.name}"
-        if files:
-            return files
-    except Exception:
-        for p in job_dir.glob("*"):  # wipe partial files before fallback
-            if p.is_file():
-                p.unlink(missing_ok=True)
+    done: dict[int, Path] = {}   # link index -> downloaded file
+    total_links = 0
+    hosts_tried: list[str] = []
+    last_error: Exception | None = None
 
-    files, err = await run_gallery_dl(url, job_dir, max_bytes, progress=progress)
+    for attempt in range(1, ATTEMPTS + 1):
+        if attempt > 1:
+            await asyncio.sleep(RETRY_DELAYS[min(attempt - 2, len(RETRY_DELAYS) - 1)])
+        try:
+            links = await _resolve_urls(url)  # fresh CDN link(s) every attempt
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # resolve itself failed; retry, then fallback
+            last_error = exc
+            continue
+        total_links = max(total_links, len(links))
+        for i, link in enumerate(links):
+            if i in done:
+                continue
+            host = urlparse(link).hostname or link
+            if host not in hosts_tried:
+                hosts_tried.append(host)
+            try:
+                done[i] = await _download_cdn(link, job_dir, max_bytes, referer, progress)
+                if progress and len(links) > 1:
+                    progress.name = f"({len(done)}/{len(links)}) {progress.name}"
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                last_error = exc
+        if total_links and len(done) >= total_links:
+            return [done[i] for i in sorted(done)]
+
+    if done:
+        # Partial album: send what we got instead of failing everything.
+        return [done[i] for i in sorted(done)]
+
+    # Nothing downloaded directly: last resort is gallery-dl itself.
+    files, err = await _gallery_dl_fallback(url, job_dir, max_bytes, progress)
     if files:
         return files
 
     if urlparse(url).path.lower().endswith(MEDIA_EXTENSIONS):
-        return await download_direct(
-            url, job_dir, max_bytes, headers={"Referer": "https://bunkr.cr/"}, progress=progress
-        )
+        return [await _download_cdn(url, job_dir, max_bytes, referer, progress)]
 
+    hosts = ", ".join(hosts_tried) or "unknown CDN host"
     raise RuntimeError(
-        "Bunkr download failed. Try again later, or update with: "
-        "pip install -U gallery-dl\n" + (err or "gallery-dl returned no files.")
+        f"Bunkr's CDN server refused the connection from this VPS "
+        f"(host: {hosts}). The link itself resolved fine, so this is "
+        f"either that file's Bunkr server being down, or Bunkr blocking "
+        f"this VPS IP. Test: open the same link on your phone, and try a "
+        f"different Bunkr link in the bot. Only this file failing = "
+        f"server down, retry later. Every Bunkr file failing while the "
+        f"phone works = VPS IP blocked (needs a proxy via BUNKR_PROXY "
+        f"in .env, or wait for the block to lift). Also keep gallery-dl "
+        f"updated: pip install -U gallery-dl\n"
+        f"Last error: {last_error}\n{err}".strip()
     )
