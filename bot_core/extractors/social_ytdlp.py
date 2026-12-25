@@ -8,6 +8,80 @@ from ..jobs import Progress
 from ._common import clean_error, collect_files, cookies_path, run_gallery_dl
 
 
+def _base_opts() -> dict[str, Any]:
+    opts: dict[str, Any] = {
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+        # YouTube needs a JS runtime for signatures; use whichever is installed
+        "js_runtimes": {"deno": {}, "node": {}},
+    }
+    try:  # browser TLS fingerprint; only when curl_cffi is installed,
+        # otherwise yt-dlp errors out instead of downloading
+        import curl_cffi  # noqa: F401
+        from yt_dlp.networking.impersonate import ImpersonateTarget
+
+        opts["impersonate"] = ImpersonateTarget.from_str("chrome")
+    except Exception:
+        pass
+    cookies = cookies_path()
+    if cookies:
+        opts["cookiefile"] = str(cookies)
+    return opts
+
+
+def _human_size(n: float | None) -> str:
+    if not n:
+        return "size unknown"
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.1f} {unit}" if unit != "B" else f"{int(n)} B"
+        n /= 1024
+    return f"{n:.1f} GB"
+
+
+def _format_list_sync(url: str) -> str:
+    """Available qualities with sizes, for the failure reply."""
+    try:
+        with yt_dlp.YoutubeDL(_base_opts()) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except Exception as exc:
+        return f"\n\nCould not list available formats: {clean_error(str(exc))}"
+    if info and info.get("entries"):
+        info = next((e for e in info["entries"] if e), info)
+    formats = (info or {}).get("formats") or []
+    if not formats:
+        return "\n\nNo downloadable formats were offered for this link."
+
+    seen: set[tuple] = set()
+    lines: list[str] = []
+    # best quality first; skip storyboards/thumbnails (no real video/audio)
+    for f in sorted(formats, key=lambda x: (x.get("height") or 0, x.get("tbr") or 0), reverse=True):
+        vcodec, acodec = f.get("vcodec") or "none", f.get("acodec") or "none"
+        if vcodec == "none" and acodec == "none":
+            continue
+        size = f.get("filesize") or f.get("filesize_approx")
+        if vcodec != "none":
+            quality = f"{f.get('height')}p" if f.get("height") else (f.get("format_note") or "video")
+            if f.get("fps") and f["fps"] > 30:
+                quality += f"{int(f['fps'])}"
+            kind = "video+audio" if acodec != "none" else "video only"
+            label = f"{quality} {f.get('ext', '')} ({vcodec.split('.')[0]}, {kind})"
+            key = (quality, f.get("ext"), vcodec.split(".")[0], kind)
+        else:
+            label = f"audio only {f.get('ext', '')} ({acodec.split('.')[0]}, {int(f['abr'])}kbps)" if f.get("abr") else f"audio only {f.get('ext', '')} ({acodec.split('.')[0]})"
+            key = ("audio", f.get("ext"), acodec.split(".")[0], f.get("abr"))
+        if key in seen:
+            continue
+        seen.add(key)
+        lines.append(f"• {label} — {_human_size(size)}")
+        if len(lines) >= 15:
+            break
+    title = (info or {}).get("title")
+    head = f"\n\nAvailable qualities{f' for {title}' if title else ''}:\n"
+    return head + "\n".join(lines)
+
+
 def _extract_sync(url: str, job_dir: Path, max_bytes: int, progress: Progress | None) -> list[Path]:
     # "?" = keep formats whose size is unknown (most sites don't report it)
     fmt = (
@@ -16,18 +90,14 @@ def _extract_sync(url: str, job_dir: Path, max_bytes: int, progress: Progress | 
         f"/best[filesize<=?{max_bytes}]/best"
     )
     ydl_opts: dict[str, Any] = {
+        **_base_opts(),
         "outtmpl": str(job_dir / "%(title).80s-%(id)s.%(ext)s"),
         "format": fmt,
         "merge_output_format": "mp4",
-        "noplaylist": True,
-        "quiet": True,
-        "no_warnings": True,
         "max_filesize": max_bytes,
         "retries": 3,
         "concurrent_fragment_downloads": 8,
         "http_chunk_size": 10 * 1024 * 1024,
-        # YouTube needs a JS runtime for signatures; use whichever is installed
-        "js_runtimes": {"deno": {}, "node": {}},
     }
     def hook(d: dict) -> None:
         if progress is None or d.get("status") != "downloading":
@@ -37,20 +107,18 @@ def _extract_sync(url: str, job_dir: Path, max_bytes: int, progress: Progress | 
         progress.done = int(d.get("downloaded_bytes") or 0)
 
     ydl_opts["progress_hooks"] = [hook]
-    try:  # browser TLS fingerprint; only when curl_cffi is installed,
-        # otherwise yt-dlp errors out instead of downloading
-        import curl_cffi  # noqa: F401
-        from yt_dlp.networking.impersonate import ImpersonateTarget
-
-        ydl_opts["impersonate"] = ImpersonateTarget.from_str("chrome")
-    except Exception:
-        pass
-    cookies = cookies_path()
-    if cookies:
-        ydl_opts["cookiefile"] = str(cookies)
-
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        ydl.download([url])
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            ydl.download([url])
+    except Exception as exc:
+        if "requested format is not available" not in str(exc).lower():
+            raise
+        # Preferred selector matched nothing (e.g. YouTube offering only
+        # VP9/AV1 or odd audio): retry with the loosest selector before
+        # giving up and listing what IS available.
+        ydl_opts["format"] = "bv*+ba/b"
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            ydl.download([url])
 
     return collect_files(job_dir, max_bytes)
 
@@ -86,4 +154,7 @@ async def download_social(
             if not cookies_path()
             else "\n\nYour cookies.txt may be expired - export a fresh one and restart the bot."
         )
-    raise RuntimeError(f"{ytdlp_error}\n\n[gallery-dl] {gdl_err}".strip() + hint)
+    formats_note = ""
+    if "requested format is not available" in ytdlp_error.lower():
+        formats_note = await asyncio.to_thread(_format_list_sync, url)
+    raise RuntimeError(f"{ytdlp_error}\n\n[gallery-dl] {gdl_err}".strip() + formats_note + hint)
