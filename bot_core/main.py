@@ -117,16 +117,6 @@ async def upload_files(chat_id: int, files: list[Path], job: Job) -> int:
                     continue
 
         p.set("upload", name=fp.name + tag)
-        if video and video.preview and video.preview.exists():
-            try:  # full-size contact-sheet preview, like Bunkr's player grid
-                await app.send_photo(
-                    chat_id=chat_id,
-                    photo=str(video.preview),
-                    caption=f"Preview: {fp.name}",
-                    parse_mode=ParseMode.DISABLED,
-                )
-            except Exception:
-                pass
         if video:
             await app.send_video(
                 chat_id=chat_id,

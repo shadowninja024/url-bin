@@ -67,16 +67,49 @@ async def _ffmpeg(args: list[str], progress: Progress | None, duration: float) -
     return proc.returncode, "\n".join(tail[-5:])
 
 
+def _moov_first(path: Path) -> bool:
+    """True if the MP4 moov box sits before mdat (already faststart)."""
+    try:
+        with path.open("rb") as fh:
+            while True:
+                header = fh.read(8)
+                if len(header) < 8:
+                    return False
+                size = int.from_bytes(header[:4], "big")
+                kind = header[4:8]
+                if kind == b"moov":
+                    return True
+                if kind == b"mdat":
+                    return False
+                if size == 1:  # 64-bit size follows
+                    size = int.from_bytes(fh.read(8), "big")
+                    fh.seek(size - 16, 1)
+                elif size == 0:
+                    return False
+                else:
+                    fh.seek(size - 8, 1)
+    except OSError:
+        return False
+
+
 async def _thumb(video: Path, duration: float) -> Path | None:
-    """Bunkr-style contact sheet: 4x4 grid of frames across the whole video."""
+    """Bunkr-style contact sheet: 4x4 grid of frames across the whole video.
+
+    Fast path: 16 input seeks (decode 16 frames, not the whole video).
+    """
     out = video.parent / f".{video.stem}.thumb.jpg"
     if duration >= 20:
-        start = duration * 0.02
-        span = duration * 0.96
-        vf = f"fps=16/{span:.3f},scale=320:-2,tile=4x4:margin=2:padding=2"
+        times = [duration * (0.02 + 0.96 * i / 15) for i in range(16)]
+        args: list[str] = []
+        for t in times:
+            args += ["-ss", f"{t:.2f}", "-i", str(video)]
+        fc = ";".join(f"[{i}:v]scale=320:-2[s{i}]" for i in range(16))
+        fc += ";" + ";".join(
+            "".join(f"[s{r*4+c}]" for c in range(4)) + f"hstack=inputs=4[row{r}]"
+            for r in range(4))
+        fc += ";[row0][row1][row2][row3]vstack=inputs=4"
         rc, _ = await _ffmpeg(
-            ["-ss", f"{start:.2f}", "-i", str(video), "-frames:v", "1",
-             "-vf", vf, "-q:v", "3", str(out)], None, 0,
+            [*args, "-filter_complex", fc, "-frames:v", "1", "-q:v", "3", str(out)], None, 0,
         )
         if rc == 0 and out.exists() and out.stat().st_size > 0:
             return out
@@ -112,6 +145,15 @@ async def prepare_video(path: Path, progress: Progress | None = None) -> VideoIn
                  "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-threads", "2",
                  "-c:a", "aac", "-b:a", "128k"]
 
+    # Already streamable (H.264/AAC MP4 with moov first): skip the rewrite
+    # entirely -- most Instagram/Bunkr files land here, saving ~1 min each.
+    if v_ok and a_ok and path.suffix.lower() in (".mp4", ".m4v") and _moov_first(path):
+        if progress:
+            progress.pct = 100.0
+        w, h = _dims(v)
+        thumb = await _thumb(path, duration)
+        return VideoInfo(path, int(duration), w, h, thumb)
+
     tmp = path.with_name(f"{path.stem}.__stream.mp4")
     rc, err = await _ffmpeg(
         ["-i", str(path), "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", *codec,
@@ -132,4 +174,4 @@ async def prepare_video(path: Path, progress: Progress | None = None) -> VideoIn
     w, h = _dims(ov)
     duration = float(out.get("format", {}).get("duration") or duration or 0)
     thumb = await _thumb(final, duration)
-    return VideoInfo(final, int(duration), w, h, thumb, thumb)
+    return VideoInfo(final, int(duration), w, h, thumb)
