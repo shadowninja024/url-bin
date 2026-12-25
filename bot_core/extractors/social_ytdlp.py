@@ -44,7 +44,7 @@ def _format_list_sync(url: str) -> str:
     """Available qualities with sizes, for the failure reply."""
     try:
         with yt_dlp.YoutubeDL(_base_opts()) as ydl:
-            info = ydl.extract_info(url, download=False)
+            info = ydl.extract_info(url, download=False, process=False)
     except Exception as exc:
         return f"\n\nCould not list available formats: {clean_error(str(exc))}"
     if info and info.get("entries"):
@@ -82,7 +82,57 @@ def _format_list_sync(url: str) -> str:
     return head + "\n".join(lines)
 
 
-def _extract_sync(url: str, job_dir: Path, max_bytes: int, progress: Progress | None) -> list[Path]:
+def list_quality_options_sync(url: str) -> tuple[str, list[dict]]:
+    """(title, [{label, selector, size}]) -- one option per quality, best first.
+
+    Used for the YouTube quality picker: the bot asks, the user taps, then
+    download_social runs with that exact selector.
+    """
+    with yt_dlp.YoutubeDL(_base_opts()) as ydl:
+        info = ydl.extract_info(url, download=False, process=False)
+    if info and info.get("entries"):
+        info = next((e for e in info["entries"] if e), info)
+    formats = (info or {}).get("formats") or []
+    title = (info or {}).get("title") or "YouTube video"
+
+    audios = [f for f in formats if (f.get("vcodec") or "none") == "none"
+              and (f.get("acodec") or "none") != "none"]
+    # prefer AAC/m4a so the merged MP4 streams in Telegram
+    best_audio = max(audios, key=lambda f: ((f.get("acodec") or "").startswith("mp4a"), f.get("abr") or f.get("tbr") or 0), default=None)
+    audio_size = (best_audio.get("filesize") or best_audio.get("filesize_approx") or 0) if best_audio else 0
+
+    videos = [f for f in formats if (f.get("vcodec") or "none") != "none" and f.get("height")]
+    # one per (height, fps): prefer H.264 (streams in Telegram), then bitrate
+    by_quality: dict[tuple, dict] = {}
+    for f in videos:
+        key = (f["height"], int(f["fps"]) if f.get("fps") and f["fps"] > 30 else 30)
+        rank = ((f.get("vcodec") or "").startswith("avc1"), f.get("tbr") or 0)
+        cur = by_quality.get(key)
+        if cur is None or rank > cur[0]:
+            by_quality[key] = (rank, f)
+
+    options: list[dict] = []
+    for (height, fps), (_, f) in sorted(by_quality.items(), reverse=True):
+        size = (f.get("filesize") or f.get("filesize_approx") or 0)
+        combined = (f.get("acodec") or "none") != "none"
+        if combined:
+            selector = str(f["format_id"])
+        elif best_audio:
+            selector = f"{f['format_id']}+{best_audio['format_id']}/{f['format_id']}+ba/{f['format_id']}"
+            size += audio_size
+        else:
+            selector = str(f["format_id"])
+        label = f"{height}p{fps if fps > 30 else ''}"
+        options.append({"label": label, "selector": selector, "size": size or None,
+                        "ext": f.get("ext", ""), "codec": (f.get("vcodec") or "").split(".")[0]})
+    if best_audio:
+        options.append({"label": "Audio only", "selector": str(best_audio["format_id"]),
+                        "size": audio_size or None, "ext": best_audio.get("ext", ""),
+                        "codec": (best_audio.get("acodec") or "").split(".")[0]})
+    return title, options[:12]
+
+
+def _extract_sync(url: str, job_dir: Path, max_bytes: int, progress: Progress | None, format_selector: str | None = None) -> list[Path]:
     # "?" = keep formats whose size is unknown (most sites don't report it)
     fmt = (
         f"bv*[vcodec^=avc1][filesize<=?{max_bytes}]+ba[ext=m4a][filesize<=?{max_bytes}]"
@@ -92,7 +142,7 @@ def _extract_sync(url: str, job_dir: Path, max_bytes: int, progress: Progress | 
     ydl_opts: dict[str, Any] = {
         **_base_opts(),
         "outtmpl": str(job_dir / "%(title).80s-%(id)s.%(ext)s"),
-        "format": fmt,
+        "format": format_selector or fmt,
         "merge_output_format": "mp4",
         "max_filesize": max_bytes,
         "retries": 3,
@@ -111,7 +161,7 @@ def _extract_sync(url: str, job_dir: Path, max_bytes: int, progress: Progress | 
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             ydl.download([url])
     except Exception as exc:
-        if "requested format is not available" not in str(exc).lower():
+        if format_selector or "requested format is not available" not in str(exc).lower():
             raise
         # Preferred selector matched nothing (e.g. YouTube offering only
         # VP9/AV1 or odd audio): retry with the loosest selector before
@@ -124,13 +174,14 @@ def _extract_sync(url: str, job_dir: Path, max_bytes: int, progress: Progress | 
 
 
 async def download_social(
-    url: str, job_dir: Path, max_bytes: int, progress: Progress | None = None
+    url: str, job_dir: Path, max_bytes: int, progress: Progress | None = None,
+    format_selector: str | None = None,
 ) -> list[Path]:
     job_dir.mkdir(parents=True, exist_ok=True)
 
     ytdlp_error = ""
     try:
-        files = await asyncio.to_thread(_extract_sync, url, job_dir, max_bytes, progress)
+        files = await asyncio.to_thread(_extract_sync, url, job_dir, max_bytes, progress, format_selector)
         if files:
             return files
         ytdlp_error = "yt-dlp finished but produced no files."

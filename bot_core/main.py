@@ -21,6 +21,7 @@ from bot_core.extractors import (
     download_direct,
     download_kbj,
     download_social,
+    list_quality_options_sync,
     download_torrent,
     download_universal,
 )
@@ -48,6 +49,8 @@ EDIT_INTERVAL = 3  # base seconds between progress-message edits (auto-slows wit
 MAX_LINKS_PER_MESSAGE = int(os.getenv("MAX_LINKS_PER_MESSAGE", "25"))
 CANCELLABLE = {SourceType.TORRENT, SourceType.DIRECT, SourceType.BUNKR, SourceType.BTBF, SourceType.BOLDWEBSERIES, SourceType.KBJ, SourceType.UNIVERSAL}
 _ids = count(1)
+# YouTube quality picker: token -> {url, options, owner, message}
+_pending_quality: dict[str, dict] = {}
 _tasks: set[asyncio.Task] = set()  # keep references so background jobs aren't garbage-collected
 
 app = Client(
@@ -142,7 +145,7 @@ async def upload_files(chat_id: int, files: list[Path], job: Job) -> int:
     return sent
 
 
-async def run_extractor(source_type: SourceType, target: str, job_dir: Path, p: Progress) -> list[Path]:
+async def run_extractor(source_type: SourceType, target: str, job_dir: Path, p: Progress, format_selector: str | None = None) -> list[Path]:
     if source_type == SourceType.TORRENT:
         return await download_torrent(target, job_dir, MAX_FILE_BYTES, progress=p)
     if source_type == SourceType.BUNKR:
@@ -154,7 +157,7 @@ async def run_extractor(source_type: SourceType, target: str, job_dir: Path, p: 
     if source_type == SourceType.KBJ:
         return await download_kbj(target, job_dir, MAX_FILE_BYTES, progress=p)
     if source_type == SourceType.SOCIAL:
-        return await download_social(target, job_dir, MAX_FILE_BYTES, progress=p)
+        return await download_social(target, job_dir, MAX_FILE_BYTES, progress=p, format_selector=format_selector)
     if source_type == SourceType.DIRECT:
         return await download_direct(target, job_dir, MAX_FILE_BYTES, progress=p)
     if source_type == SourceType.UNIVERSAL:
@@ -177,7 +180,8 @@ def describe(source_type: SourceType, target: str) -> str:
 
 
 async def process_job(
-    message: Message, source_type: SourceType, target: str, cleanup_dir: Path | None = None
+    message: Message, source_type: SourceType, target: str, cleanup_dir: Path | None = None,
+    format_selector: str | None = None,
 ) -> None:
     label = describe(source_type, target)
     job = Job(
@@ -208,7 +212,7 @@ async def process_job(
         job_dir.mkdir(parents=True, exist_ok=True)
         job.progress.set("download")
         job.created = time.time()
-        files = await run_extractor(source_type, target, job_dir, job.progress)
+        files = await run_extractor(source_type, target, job_dir, job.progress, format_selector)
         if not files:
             raise RuntimeError("No downloadable files within the 2 GB limit were found.")
         sent = await upload_files(message.chat.id, files, job)
@@ -235,6 +239,55 @@ async def process_job(
         shutil.rmtree(job_dir, ignore_errors=True)
         if cleanup_dir:
             shutil.rmtree(cleanup_dir, ignore_errors=True)
+
+
+def _is_youtube(target: str) -> bool:
+    host = (urlparse(target).hostname or "").removeprefix("www.")
+    return host in ("youtube.com", "youtu.be") or host.endswith(".youtube.com")
+
+
+async def youtube_quality_job(message: Message, target: str) -> None:
+    """Check available YouTube qualities and ask the user to pick one."""
+    status = await message.reply_text(
+        "🔗 YouTube link detected\n⏳ Checking available qualities…",
+        quote=True, parse_mode=ParseMode.DISABLED,
+    )
+    try:
+        title, options = await asyncio.to_thread(list_quality_options_sync, target)
+    except Exception as exc:
+        await safe_edit(status, f"❌ Could not check qualities: {str(exc).strip()[-800:]}")
+        return
+    if not options:
+        await safe_edit(
+            status,
+            "❌ YouTube offered no downloadable qualities for this link. "
+            "This usually means it is blocking the server IP — add YouTube cookies "
+            "to cookies.txt (export All Sites from a logged-in browser) and try again.",
+        )
+        return
+    token = uuid.uuid4().hex[:12]
+    _pending_quality[token] = {
+        "url": target, "options": options, "title": title,
+        "owner": message.from_user.id if message.from_user else 0,
+        "message": message, "created": time.time(),
+    }
+    # drop stale pickers so the dict cannot grow forever
+    for old in [t for t, v in _pending_quality.items() if time.time() - v["created"] > 3600]:
+        _pending_quality.pop(old, None)
+    rows: list[list[InlineKeyboardButton]] = []
+    for i in range(0, len(options), 2):
+        row = []
+        for j, opt in enumerate(options[i:i + 2], start=i):
+            size = f" • {human_size(opt['size'])}" if opt.get("size") else ""
+            row.append(InlineKeyboardButton(f"{opt['label']}{size}", callback_data=f"ytq:{token}:{j}"))
+        rows.append(row)
+    rows.append([InlineKeyboardButton("❌ Cancel", callback_data=f"ytq:{token}:x")])
+    await safe_edit(
+        status,
+        f"🎬 {title}\n\nWhich quality do you want?",
+        InlineKeyboardMarkup(rows),
+    )
+
 
 
 def spawn(coro) -> None:
@@ -281,6 +334,28 @@ async def cancel_handler(_, cb: CallbackQuery) -> None:
         job.task.cancel()
 
 
+@app.on_callback_query(filters.regex(r"^ytq:([0-9a-f]+):(\d+|x)$"))
+async def youtube_quality_handler(_, cb: CallbackQuery) -> None:
+    token, choice = cb.matches[0].group(1), cb.matches[0].group(2)
+    pending = _pending_quality.get(token)
+    if not pending:
+        await cb.answer("This quality picker has expired. Send the link again.", show_alert=True)
+        return
+    uid = cb.from_user.id if cb.from_user else 0
+    if uid != pending["owner"] and uid not in ALLOWED_USERS:
+        await cb.answer("Only the person who sent this link can choose.", show_alert=True)
+        return
+    _pending_quality.pop(token, None)
+    if choice == "x":
+        await cb.answer("Cancelled.")
+        await safe_edit(cb.message, "🛑 Cancelled.")
+        return
+    opt = pending["options"][int(choice)]
+    await cb.answer(f"Downloading {opt['label']}…")
+    await safe_edit(cb.message, f"🎬 {pending['title']}\n⬇️ Quality selected: {opt['label']}")
+    spawn(process_job(pending["message"], SourceType.SOCIAL, pending["url"],
+                      format_selector=opt["selector"]))
+
 @app.on_message(filters.text & ~filters.command(["start", "status"]))
 async def url_handler(_, message: Message) -> None:
     if not is_authorized(message):
@@ -297,7 +372,10 @@ async def url_handler(_, message: Message) -> None:
         if source_type == SourceType.UNKNOWN:
             unsupported += 1
             continue
-        spawn(process_job(message, source_type, target))
+        if source_type == SourceType.SOCIAL and _is_youtube(target):
+            spawn(youtube_quality_job(message, target))  # ask quality first
+        else:
+            spawn(process_job(message, source_type, target))
         started += 1
         await asyncio.sleep(0.4)  # stagger so Telegram doesn't flood-limit the status replies
 
