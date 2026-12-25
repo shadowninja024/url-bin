@@ -118,6 +118,7 @@ async def _rank_media(
     a last resort.
     """
     candidates = [u for u in media_urls if not is_ad_media(u)][:8]
+    print(f"[universal] rank candidates for {referer}: {candidates}", flush=True)
     if not candidates:
         return [], [], []
     durations = await asyncio.gather(*(_probe_duration(u, referer) for u in candidates))
@@ -154,6 +155,7 @@ async def _verified(files: list[Path], errors: list[str], label: str) -> list[Pa
     if not videos:
         return files
     durations = await asyncio.gather(*(_probe_local_duration(f) for f in videos))
+    print(f"[universal] {label}: {[f.name for f in files]} durations={durations}", flush=True)
     if any(d is None or d >= MIN_REAL_SECONDS for d in durations):
         return files
     errors.append(
@@ -319,15 +321,13 @@ async def download_universal(
         except Exception as exc:
             errors.append(f"deferred candidate: {clean_error(str(exc), 200)}")
 
-    # 5b) Last resort: a short clip found earlier (may be a legit short
-    # video; only reached when every real-video layer above failed)
-    for media_url, referer in short_fallback[:2]:
-        try:
-            return await _download_media(media_url, referer, title, job_dir, max_bytes, progress)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            errors.append(f"short clip fallback: {clean_error(str(exc), 200)}")
+    # Known-short clips are NEVER sent: on ad-heavy sites they are ads,
+    # and a clean failure beats delivering an ad. (A legit <40s video
+    # will fail here with this note instead.)
+    if short_fallback:
+        errors.append(
+            f"only short clips (<{MIN_REAL_SECONDS}s, likely ads) were found; not sending them"
+        )
 
     # 6) The URL itself is a file without an extension?
     try:
