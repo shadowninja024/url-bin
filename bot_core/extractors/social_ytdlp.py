@@ -8,7 +8,7 @@ from ..jobs import Progress
 from ._common import clean_error, collect_files, cookies_path, cookies_path_for, run_gallery_dl
 
 
-def _base_opts(url: str = "") -> dict[str, Any]:
+def _base_opts(url: str = "", alt_clients: bool = False) -> dict[str, Any]:
     opts: dict[str, Any] = {
         "noplaylist": True,
         "quiet": True,
@@ -27,6 +27,11 @@ def _base_opts(url: str = "") -> dict[str, Any]:
     cookies = cookies_path_for(url)
     if cookies:
         opts["cookiefile"] = str(cookies)
+    if alt_clients:
+        # YouTube sometimes serves datacenter IPs only the 360p combined
+        # format on the default client; TV/VR clients often still get the
+        # full format list (incl. separate audio).
+        opts["extractor_args"] = {"youtube": {"player_client": ["tv", "android_vr", "web_safari"]}}
     return opts
 
 
@@ -82,19 +87,7 @@ def _format_list_sync(url: str) -> str:
     return head + "\n".join(lines)
 
 
-def list_quality_options_sync(url: str) -> tuple[str, list[dict]]:
-    """(title, [{label, selector, size}]) -- one option per quality, best first.
-
-    Used for the YouTube quality picker: the bot asks, the user taps, then
-    download_social runs with that exact selector.
-    """
-    with yt_dlp.YoutubeDL(_base_opts(url)) as ydl:
-        info = ydl.extract_info(url, download=False, process=False)
-    if info and info.get("entries"):
-        info = next((e for e in info["entries"] if e), info)
-    formats = (info or {}).get("formats") or []
-    title = (info or {}).get("title") or "YouTube video"
-
+def _options_from_formats(formats: list[dict]) -> list[dict]:
     audios = [f for f in formats if (f.get("vcodec") or "none") == "none"
               and (f.get("acodec") or "none") != "none"]
     # prefer AAC/m4a so the merged MP4 streams in Telegram
@@ -129,7 +122,47 @@ def list_quality_options_sync(url: str) -> tuple[str, list[dict]]:
         options.append({"label": "Audio only", "selector": str(best_audio["format_id"]),
                         "size": audio_size or None, "ext": best_audio.get("ext", ""),
                         "codec": (best_audio.get("acodec") or "").split(".")[0]})
-    return title, options[:12]
+    elif by_quality:
+        # No separate audio track offered (YouTube restricting this IP to
+        # combined formats): still offer Audio only by extracting the audio
+        # from the smallest combined format after download.
+        combined = [f for _, f in by_quality.values() if (f.get("acodec") or "none") != "none"]
+        if combined:
+            f = min(combined, key=lambda x: x.get("height") or 0)
+            options.append({"label": "Audio only (MP3)",
+                            "selector": f"audioextract:{f['format_id']}",
+                            "size": None, "ext": "mp3", "codec": "mp3"})
+    return options[:12]
+
+
+def list_quality_options_sync(url: str) -> tuple[str, list[dict]]:
+    """(title, [{label, selector, size}]) -- one option per quality, best first.
+
+    Used for the YouTube quality picker: the bot asks, the user taps, then
+    download_social runs with that exact selector.
+    """
+    def fetch(alt: bool):
+        with yt_dlp.YoutubeDL(_base_opts(url, alt_clients=alt)) as ydl:
+            info = ydl.extract_info(url, download=False, process=False)
+        if info and info.get("entries"):
+            info = next((e for e in info["entries"] if e), info)
+        return info or {}
+
+    info = fetch(False)
+    formats = info.get("formats") or []
+    options = _options_from_formats(formats)
+    heights = [f.get("height") or 0 for f in formats]
+    if not options or max(heights, default=0) <= 360:
+        # Restricted format list (only 360p combined): try TV/VR clients,
+        # which often still receive every quality + separate audio.
+        try:
+            alt_info = fetch(True)
+            alt_options = _options_from_formats(alt_info.get("formats") or [])
+            if len(alt_options) > len(options):
+                info, options = alt_info, alt_options
+        except Exception:
+            pass
+    return info.get("title") or "YouTube video", options
 
 
 def _extract_sync(url: str, job_dir: Path, max_bytes: int, progress: Progress | None, format_selector: str | None = None) -> list[Path]:
@@ -139,6 +172,9 @@ def _extract_sync(url: str, job_dir: Path, max_bytes: int, progress: Progress | 
         f"/bestvideo[filesize<=?{max_bytes}]+bestaudio[filesize<=?{max_bytes}]"
         f"/best[filesize<=?{max_bytes}]/best"
     )
+    extract_audio = bool(format_selector and format_selector.startswith("audioextract:"))
+    if extract_audio:
+        format_selector = format_selector.split(":", 1)[1]
     ydl_opts: dict[str, Any] = {
         **_base_opts(url),
         "outtmpl": str(job_dir / "%(title).80s-%(id)s.%(ext)s"),
@@ -157,10 +193,23 @@ def _extract_sync(url: str, job_dir: Path, max_bytes: int, progress: Progress | 
         progress.done = int(d.get("downloaded_bytes") or 0)
 
     ydl_opts["progress_hooks"] = [hook]
+    if extract_audio:
+        ydl_opts.pop("merge_output_format", None)
+        ydl_opts["postprocessors"] = [{
+            "key": "FFmpegExtractAudio", "preferredcodec": "mp3",
+            "preferredquality": "192",
+        }]
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             ydl.download([url])
     except Exception as exc:
+        if format_selector and "requested format is not available" in str(exc).lower():
+            # The picker may have listed formats from the TV/VR clients;
+            # retry the exact selector with those clients before failing.
+            ydl_opts.update(_base_opts(url, alt_clients=True))
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                ydl.download([url])
+            return collect_files(job_dir, max_bytes)
         if format_selector or "requested format is not available" not in str(exc).lower():
             raise
         # Preferred selector matched nothing (e.g. YouTube offering only
