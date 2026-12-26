@@ -21,19 +21,31 @@ def cookies_path() -> Path | None:
     return p if p.is_file() else None
 
 
-def cookies_path_for(url: str) -> Path | None:
-    """Cookies file for a URL.
+# Per-site cookie files: <root>/cookies-<site>.txt wins over shared cookies.txt.
+# Needed because sites invalidate/rotate exported cookies at different rates
+# (YouTube fastest) and one All-Sites export rarely stays valid for all.
+_SITE_COOKIE_FILES = (
+    (("youtube.com", "youtu.be"), "cookies-youtube.txt"),
+    (("twitter.com", "x.com"), "cookies-twitter.txt"),
+    (("instagram.com",), "cookies-instagram.txt"),
+    (("tiktok.com",), "cookies-tiktok.txt"),
+    (("facebook.com", "fb.watch"), "cookies-facebook.txt"),
+)
 
-    YouTube rotates/invalidates cookies exported from a browser session that
-    keeps being used, so YouTube gets its own file: export it from a private
-    window, save as <root>/cookies-youtube.txt, and never browse with that
-    session again. Falls back to the shared cookies.txt when absent.
+
+def cookies_path_for(url: str) -> Path | None:
+    """Cookies file for a URL (per-site file if present, else cookies.txt).
+
+    YouTube: export from a private window and never browse with that session
+    again, or YouTube rotates and kills the exported copy.
     """
     host = (url or "").lower()
-    if "youtube.com" in host or "youtu.be" in host:
-        yt = ROOT / "cookies-youtube.txt"
-        if yt.is_file():
-            return yt
+    for domains, filename in _SITE_COOKIE_FILES:
+        if any(d in host for d in domains):
+            site_file = ROOT / filename
+            if site_file.is_file():
+                return site_file
+            break
     return cookies_path()
 
 
@@ -66,7 +78,7 @@ async def run_gallery_dl(
         "--filesize-max", str(max_bytes),
         "--no-skip",
     ]
-    cookies = cookies_path()
+    cookies = cookies_path_for(url)
     if cookies:
         cmd += ["--cookies", str(cookies)]
     cmd.append(url)

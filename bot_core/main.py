@@ -36,6 +36,8 @@ load_dotenv()
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 API_ID = int(os.environ["API_ID"])
 API_HASH = os.environ["API_HASH"]
+VERSION = "1.1.0"  # bump + CHANGELOG.md entry on every update
+
 MAX_FILE_BYTES = int(os.getenv("MAX_FILE_BYTES", str(2 * 1024 * 1024 * 1024)))
 DOWNLOAD_DIR = Path(os.getenv("DOWNLOAD_DIR", "downloads")).resolve()
 ALLOWED_USERS = {
@@ -301,7 +303,7 @@ def spawn(coro) -> None:
 async def start_handler(_, message: Message) -> None:
     chat_mode = "private chat" if message.chat.type == ChatType.PRIVATE else "this group"
     await message.reply_text(
-        f"**url-bin** is ready.\nSend one or many direct links, social media URLs, Bunkr links, "
+        f"**url-bin** v{VERSION} is ready.\nSend one or many direct links, social media URLs, Bunkr links, "
         f"magnet links, or `.torrent` files and I'll upload files (up to 2 GB) to {chat_mode}.\n"
         f"Several links run in parallel when RAM and disk allow, the rest wait in a queue.\n"
         f"Use /status to see server health and ongoing downloads."
