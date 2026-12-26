@@ -105,6 +105,12 @@ async def _download_cdn(
                 )
             filename = _safe_filename(str(resp.url), resp.headers.get("Content-Disposition"))
             out_path = job_dir / filename
+            # Albums can contain same-named files; never overwrite a sibling.
+            stem, suffix, n = out_path.stem, out_path.suffix, 2
+            while out_path.exists():
+                out_path = job_dir / f"{stem} ({n}){suffix}"
+                n += 1
+            filename = out_path.name
             written = 0
             if progress:
                 progress.name, progress.done = filename, 0

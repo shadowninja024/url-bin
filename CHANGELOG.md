@@ -1,5 +1,10 @@
 # url-bin changelog
 
+## v1.2.0 — 2026-12-26
+- Bunkr album links (/a/...) download every file in the album (already
+  supported via gallery-dl resolving; same-named album files no longer
+  overwrite each other).
+
 ## v1.1.0 — 2026-12-26
 - Per-site cookie files: `cookies-youtube.txt`, `cookies-twitter.txt`,
   `cookies-instagram.txt`, `cookies-tiktok.txt`, `cookies-facebook.txt`
