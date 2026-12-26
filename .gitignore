@@ -11,3 +11,5 @@ downloads/
 # NEVER commit login cookies
 cookies.txt
 *.cookies.txt
+
+cookies-*.txt

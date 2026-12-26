@@ -5,10 +5,10 @@ from typing import Any
 import yt_dlp
 
 from ..jobs import Progress
-from ._common import clean_error, collect_files, cookies_path, run_gallery_dl
+from ._common import clean_error, collect_files, cookies_path, cookies_path_for, run_gallery_dl
 
 
-def _base_opts() -> dict[str, Any]:
+def _base_opts(url: str = "") -> dict[str, Any]:
     opts: dict[str, Any] = {
         "noplaylist": True,
         "quiet": True,
@@ -24,7 +24,7 @@ def _base_opts() -> dict[str, Any]:
         opts["impersonate"] = ImpersonateTarget.from_str("chrome")
     except Exception:
         pass
-    cookies = cookies_path()
+    cookies = cookies_path_for(url)
     if cookies:
         opts["cookiefile"] = str(cookies)
     return opts
@@ -43,7 +43,7 @@ def _human_size(n: float | None) -> str:
 def _format_list_sync(url: str) -> str:
     """Available qualities with sizes, for the failure reply."""
     try:
-        with yt_dlp.YoutubeDL(_base_opts()) as ydl:
+        with yt_dlp.YoutubeDL(_base_opts(url)) as ydl:
             info = ydl.extract_info(url, download=False, process=False)
     except Exception as exc:
         return f"\n\nCould not list available formats: {clean_error(str(exc))}"
@@ -88,7 +88,7 @@ def list_quality_options_sync(url: str) -> tuple[str, list[dict]]:
     Used for the YouTube quality picker: the bot asks, the user taps, then
     download_social runs with that exact selector.
     """
-    with yt_dlp.YoutubeDL(_base_opts()) as ydl:
+    with yt_dlp.YoutubeDL(_base_opts(url)) as ydl:
         info = ydl.extract_info(url, download=False, process=False)
     if info and info.get("entries"):
         info = next((e for e in info["entries"] if e), info)
@@ -140,7 +140,7 @@ def _extract_sync(url: str, job_dir: Path, max_bytes: int, progress: Progress | 
         f"/best[filesize<=?{max_bytes}]/best"
     )
     ydl_opts: dict[str, Any] = {
-        **_base_opts(),
+        **_base_opts(url),
         "outtmpl": str(job_dir / "%(title).80s-%(id)s.%(ext)s"),
         "format": format_selector or fmt,
         "merge_output_format": "mp4",

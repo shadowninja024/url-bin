@@ -21,6 +21,22 @@ def cookies_path() -> Path | None:
     return p if p.is_file() else None
 
 
+def cookies_path_for(url: str) -> Path | None:
+    """Cookies file for a URL.
+
+    YouTube rotates/invalidates cookies exported from a browser session that
+    keeps being used, so YouTube gets its own file: export it from a private
+    window, save as <root>/cookies-youtube.txt, and never browse with that
+    session again. Falls back to the shared cookies.txt when absent.
+    """
+    host = (url or "").lower()
+    if "youtube.com" in host or "youtu.be" in host:
+        yt = ROOT / "cookies-youtube.txt"
+        if yt.is_file():
+            return yt
+    return cookies_path()
+
+
 def clean_error(text: str, limit: int = 700) -> str:
     text = ANSI.sub("", text or "").strip()
     return text[-limit:]
