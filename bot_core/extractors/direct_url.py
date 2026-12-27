@@ -55,7 +55,7 @@ async def download_direct(
                 progress.name, progress.done = filename, 0
                 progress.total = resp.content_length or 0
 
-            # Large file + range support: 4 parallel connections beat
+            # Large file + range support: 8 parallel connections beat
             # one slow connection (many CDNs throttle per-connection).
             total = resp.content_length or 0
             if not _parallel_tried and total >= 8 * 1024 * 1024 and "bytes" in (
@@ -94,7 +94,7 @@ async def download_direct(
     return [out_path] if out_path.exists() else []
 
 
-async def _download_parallel(session, url, out_path, total, progress, workers=4):
+async def _download_parallel(session, url, out_path, total, progress, workers=8):
     part_size = (total + workers - 1) // workers
     ranges = [
         (i * part_size, min(total - 1, (i + 1) * part_size - 1))

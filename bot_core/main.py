@@ -36,7 +36,7 @@ load_dotenv()
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 API_ID = int(os.environ["API_ID"])
 API_HASH = os.environ["API_HASH"]
-VERSION = "1.2.0"  # bump + CHANGELOG.md entry on every update
+VERSION = "1.3.0"  # bump + CHANGELOG.md entry on every update
 
 MAX_FILE_BYTES = int(os.getenv("MAX_FILE_BYTES", str(2 * 1024 * 1024 * 1024)))
 DOWNLOAD_DIR = Path(os.getenv("DOWNLOAD_DIR", "downloads")).resolve()
@@ -55,12 +55,27 @@ _ids = count(1)
 _pending_quality: dict[str, dict] = {}
 _tasks: set[asyncio.Task] = set()  # keep references so background jobs aren't garbage-collected
 
+# Pyrogram defaults to max_concurrent_transmissions=1: only ONE file
+# upload/download at a time across the whole bot, which capped upload
+# speed far below the VPS line rate. 8 lets jobs/files upload in
+# parallel (single big files already use 4 part-workers internally).
+# tgcrypto must be installed or AES falls back to slow pure Python.
+UPLOAD_PARALLEL = max(1, int(os.getenv("UPLOAD_PARALLEL", "8")))
+try:
+    import tgcrypto  # noqa: F401
+    _crypto = "tgcrypto (fast)"
+except ImportError:
+    _crypto = "pure-Python AES (SLOW - install tgcrypto!)"
+print(f"[url-bin] v{VERSION} crypto={_crypto} upload_parallel={UPLOAD_PARALLEL}", flush=True)
+
 app = Client(
     name="url_bin_bot",
     api_id=API_ID,
     api_hash=API_HASH,
     bot_token=BOT_TOKEN,
     workdir=".",
+    workers=8,
+    max_concurrent_transmissions=UPLOAD_PARALLEL,
 )
 
 
@@ -103,47 +118,64 @@ async def upload_files(chat_id: int, files: list[Path], job: Job) -> int:
     p = job.progress
     files = [f for f in sorted(files) if f.is_file()]
     sent = 0
+    # Aggregate progress across parallel uploads.
+    parts: dict[int, tuple[int, int]] = {}
 
-    async def on_progress(current: int, total: int) -> None:
-        p.done, p.total = current, total
+    def make_progress(key: int):
+        async def on_progress(current: int, total: int) -> None:
+            parts[key] = (current, total)
+            p.done = sum(c for c, _ in parts.values())
+            p.total = sum(t for _, t in parts.values())
+        return on_progress
 
-    for i, fp in enumerate(files, 1):
+    # Up to 4 files of one job upload at once (albums); Pyrogram's
+    # max_concurrent_transmissions bounds the bot-wide total.
+    sem = asyncio.Semaphore(4)
+
+    async def send_one(i: int, fp: Path) -> bool:
         tag = f" ({i}/{len(files)})" if len(files) > 1 else ""
         if fp.stat().st_size > MAX_FILE_BYTES:
-            continue
-
-        video = None
-        if fp.suffix.lower() in VIDEO_EXTS:
-            p.set("convert", name=fp.name + tag)
-            video = await prepare_video(fp, p)
+            return False
+        async with sem:
+            video = None
+            if fp.suffix.lower() in VIDEO_EXTS:
+                p.set("convert", name=fp.name + tag)
+                video = await prepare_video(fp, p)
+                if video:
+                    fp = video.path
+                    if fp.stat().st_size > MAX_FILE_BYTES:
+                        return False
+            p.set("upload", name=fp.name + tag)
             if video:
-                fp = video.path
-                if fp.stat().st_size > MAX_FILE_BYTES:
-                    continue
+                await app.send_video(
+                    chat_id=chat_id,
+                    video=str(fp),
+                    caption=fp.name,
+                    parse_mode=ParseMode.DISABLED,
+                    duration=video.duration,
+                    width=video.width,
+                    height=video.height,
+                    thumb=str(video.thumb) if video.thumb else None,
+                    supports_streaming=True,
+                    progress=make_progress(i),
+                )
+            else:
+                await app.send_document(
+                    chat_id=chat_id,
+                    document=str(fp),
+                    caption=fp.name,
+                    parse_mode=ParseMode.DISABLED,
+                    progress=make_progress(i),
+                )
+            return True
 
-        p.set("upload", name=fp.name + tag)
-        if video:
-            await app.send_video(
-                chat_id=chat_id,
-                video=str(fp),
-                caption=fp.name,
-                parse_mode=ParseMode.DISABLED,
-                duration=video.duration,
-                width=video.width,
-                height=video.height,
-                thumb=str(video.thumb) if video.thumb else None,
-                supports_streaming=True,
-                progress=on_progress,
-            )
-        else:
-            await app.send_document(
-                chat_id=chat_id,
-                document=str(fp),
-                caption=fp.name,
-                parse_mode=ParseMode.DISABLED,
-                progress=on_progress,
-            )
-        sent += 1
+    if len(files) == 1:
+        sent = int(await send_one(1, files[0]))
+    else:
+        results = await asyncio.gather(
+            *(send_one(i, fp) for i, fp in enumerate(files, 1))
+        )
+        sent = sum(1 for r in results if r)
     return sent
 
 

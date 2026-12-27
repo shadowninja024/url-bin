@@ -182,7 +182,7 @@ def _extract_sync(url: str, job_dir: Path, max_bytes: int, progress: Progress | 
         "merge_output_format": "mp4",
         "max_filesize": max_bytes,
         "retries": 3,
-        "concurrent_fragment_downloads": 8,
+        "concurrent_fragment_downloads": 16,
         "http_chunk_size": 10 * 1024 * 1024,
     }
     def hook(d: dict) -> None:

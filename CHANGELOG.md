@@ -1,5 +1,13 @@
 # url-bin changelog
 
+## v1.3.0 — 2026-12-27
+- Upload speed: Pyrogram `max_concurrent_transmissions` 1 (default) -> 8
+  (`UPLOAD_PARALLEL` in .env to tune), workers=8. Multiple jobs/files now
+  upload to Telegram in parallel instead of one at a time. Startup log
+  shows whether fast tgcrypto AES is active (pure-Python fallback is slow).
+- Download speed: yt-dlp concurrent fragments 8 -> 16 (social + KBJ HLS),
+  direct-link parallel range workers 4 -> 8, aria2 split/connections 4 -> 8.
+
 ## v1.2.0 — 2026-12-26
 - Bunkr album links (/a/...) download every file in the album (already
   supported via gallery-dl resolving; same-named album files no longer

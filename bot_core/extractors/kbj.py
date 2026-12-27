@@ -186,7 +186,7 @@ async def _run_ytdlp(
         "--no-playlist", "--no-warnings", "--newline",
         # native HLS downloader fetches segments in parallel;
         # the ffmpeg downloader is single-connection and slow
-        "--concurrent-fragments", "8",
+        "--concurrent-fragments", "16",
         "--user-agent", USER_AGENT,
         "--referer", referer,
         "--add-headers", f"Origin:{origin}",
