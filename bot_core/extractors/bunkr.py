@@ -144,6 +144,9 @@ async def _native_resolve(url: str) -> list[str]:
         return links
 
 
+_native_error: list[str] = [""]
+
+
 async def _resolve_urls(url: str) -> list[str]:
     """Signed CDN links: native resolver first, gallery-dl as fallback."""
     try:
@@ -152,6 +155,7 @@ async def _resolve_urls(url: str) -> list[str]:
         raise
     except Exception as native_exc:
         print(f"[bunkr] native resolve failed, trying gallery-dl: {native_exc}", flush=True)
+        _native_error[0] = str(native_exc)
     cmd = [sys.executable, "-m", "gallery_dl", "--force-ipv4", "-g", url]
     cookies = cookies_path()
     if cookies:
@@ -174,7 +178,9 @@ async def _resolve_urls(url: str) -> list[str]:
     ]
     if not links:
         detail = clean_error(err.decode("utf-8", "ignore"), 400)
-        raise RuntimeError(f"gallery-dl could not resolve this Bunkr link. {detail}".strip())
+        raise RuntimeError(
+            f"Native Bunkr resolve failed: {_native_error[0] or 'unknown'}. "
+            f"gallery-dl fallback also failed. {detail}".strip())
     return links
 
 
@@ -317,6 +323,7 @@ async def download_bunkr(
         # gallery-dl calls dead bunkr.fi/bunkr.by /sign hosts. Not a CDN
         # refusal and not an IP block: every Bunkr file fails this way.
         raise RuntimeError(
+            "Bunkr resolve failed (native + gallery-dl fallback). "
             "gallery-dl on this VPS is outdated: Bunkr changed its "
             "signing server, so resolving every Bunkr link fails with "
             "404 on /sign. Fix on the VPS:\n"

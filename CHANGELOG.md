@@ -1,5 +1,9 @@
 # url-bin changelog
 
+## v1.3.3 — 2026-12-29
+- Bunkr failure message now includes the native resolver's own error
+  reason (was only in journalctl), so the failing layer is visible in chat.
+
 ## v1.3.2 — 2026-12-29
 - Native Bunkr resolver (page file ids -> dl.bunkr.cr/api/_001_v2 ->
   glb-apisign.cdn.cr/sign, mirror-domain fallback on Cloudflare
