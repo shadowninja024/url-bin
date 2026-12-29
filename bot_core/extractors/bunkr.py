@@ -77,6 +77,23 @@ async def _sign_path(session, fid: str, path: str) -> dict:
     dl.bunkr.cr referer/origin, bunkr.cr referer/origin, full browser
     headers, then a real headless-browser fetch as last resort.
     """
+    relay = os.getenv("BUNKR_SIGN_RELAY", "").strip().rstrip("/")
+    if relay:
+        try:
+            headers = {}
+            if os.getenv("BUNKR_SIGN_RELAY_KEY"):
+                headers["x-relay-key"] = os.environ["BUNKR_SIGN_RELAY_KEY"]
+            async with session.get(relay + "/", params={"path": path},
+                                   headers=headers) as resp:
+                if resp.status == 200:
+                    data = await resp.json(content_type=None)
+                    if isinstance(data, dict) and data.get("token"):
+                        return data
+                raise RuntimeError(f"sign relay HTTP {resp.status}")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print(f"[bunkr] sign relay failed, trying direct: {exc}", flush=True)
     variants = [
         {},
         {"Referer": f"{_API_ROOT}/file/{fid}", "Origin": _API_ROOT},

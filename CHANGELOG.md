@@ -1,5 +1,10 @@
 # url-bin changelog
 
+## v1.3.7 — 2026-12-29
+- Bunkr sign relay: set BUNKR_SIGN_RELAY to a Cloudflare Worker
+  (relay/bunkr-sign-worker.js) so signing leaves from a Cloudflare
+  IP instead of the blocked VPS IP.
+
 ## v1.3.6 — 2026-12-29
 - Bunkr self-heal: on resolve failure the bot upgrades its own
   gallery-dl + curl_cffi in the venv and retries once automatically.
