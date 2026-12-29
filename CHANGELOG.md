@@ -1,5 +1,10 @@
 # url-bin changelog
 
+## v1.3.6 — 2026-12-29
+- Bunkr self-heal: on resolve failure the bot upgrades its own
+  gallery-dl + curl_cffi in the venv and retries once automatically.
+  No manual pip step. Error now names the sign-IP block plainly.
+
 ## v1.3.5 — 2026-12-29
 - Bunkr sign 403: curl_cffi Chrome/Firefox TLS impersonation for the
   signer; browser fallback navigates straight to the sign URL

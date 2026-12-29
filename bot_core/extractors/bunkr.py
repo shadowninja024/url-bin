@@ -233,7 +233,33 @@ async def _native_resolve(url: str) -> list[str]:
 _native_error: list[str] = [""]
 
 
-async def _resolve_urls(url: str) -> list[str]:
+
+_self_healed: list[bool] = [False]
+
+
+async def _self_heal_tools() -> None:
+    """Once per run: upgrade gallery-dl + curl_cffi in this venv.
+
+    Bunkr changed signing 2026-12-27ish; old gallery-dl calls dead
+    /sign hosts. The bot fixes its own tools instead of asking the
+    user to run pip by hand.
+    """
+    if _self_healed[0]:
+        return
+    _self_healed[0] = True
+    print("[bunkr] self-heal: pip install -U gallery-dl curl_cffi", flush=True)
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "pip", "install", "-U", "-q",
+        "gallery-dl>=1.32.23", "curl_cffi",
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=300)
+        print("[bunkr] self-heal pip rc=", proc.returncode,
+              out.decode(errors="replace")[-300:], flush=True)
+    except (asyncio.TimeoutError, asyncio.CancelledError):
+        proc.kill(); await proc.wait(); raise
+
+async def _resolve_urls(url: str, _healed: bool = False) -> list[str]:
     """Signed CDN links: native resolver first, gallery-dl as fallback."""
     try:
         return await _native_resolve(url)
@@ -263,6 +289,9 @@ async def _resolve_urls(url: str) -> list[str]:
         if ln.strip().startswith("http")
     ]
     if not links:
+        if not _healed:
+            await _self_heal_tools()
+            return await _resolve_urls(url, _healed=True)
         detail = clean_error(err.decode("utf-8", "ignore"), 400)
         raise RuntimeError(
             f"Native Bunkr resolve failed: {_native_error[0] or 'unknown'}. "
@@ -409,12 +438,11 @@ async def download_bunkr(
         # gallery-dl calls dead bunkr.fi/bunkr.by /sign hosts. Not a CDN
         # refusal and not an IP block: every Bunkr file fails this way.
         raise RuntimeError(
-            "Bunkr resolve failed (native + gallery-dl fallback). "
-            "gallery-dl on this VPS is outdated: Bunkr changed its "
-            "signing server, so resolving every Bunkr link fails with "
-            "404 on /sign. Fix on the VPS:\n"
-            "cd /opt/url-bin && .venv/bin/pip install -U gallery-dl "
-            "&& systemctl restart url-bin\n"
+            "Bunkr signing server is refusing this VPS (403/404 on "
+            "/sign) even after the bot updated its own tools. Bunkr "
+            "changed signing around 2026-12-27 and blocks some server "
+            "IPs. Next fix is routing signing through a different IP "
+            "(Cloudflare Worker relay or BUNKR_PROXY).\n"
             f"Last error: {combined}".strip()
         )
     hosts = ", ".join(hosts_tried) or "unknown CDN host"
