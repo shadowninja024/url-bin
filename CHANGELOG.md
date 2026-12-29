@@ -1,5 +1,11 @@
 # url-bin changelog
 
+## v1.3.1 — 2026-12-29
+- Bunkr /sign 404 (Bunkr moved signing to glb-apisign.cdn.cr; old
+  gallery-dl calls dead bunkr.fi/bunkr.by hosts, every file fails) now
+  reported as outdated gallery-dl with the exact update command, instead
+  of the misleading CDN-refused message. requirements: gallery-dl>=1.32.23.
+
 ## v1.3.0 — 2026-12-27
 - Upload speed: Pyrogram `max_concurrent_transmissions` 1 (default) -> 8
   (`UPLOAD_PARALLEL` in .env to tune), workers=8. Multiple jobs/files now

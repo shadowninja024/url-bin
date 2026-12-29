@@ -216,6 +216,19 @@ async def download_bunkr(
     if urlparse(url).path.lower().endswith(MEDIA_EXTENSIONS):
         return [await _download_cdn(url, job_dir, max_bytes, referer, progress)]
 
+    combined = f"{last_error}\n{err}"
+    if "/sign" in combined and "404" in combined:
+        # Bunkr moved its signing server (now glb-apisign.cdn.cr); old
+        # gallery-dl calls dead bunkr.fi/bunkr.by /sign hosts. Not a CDN
+        # refusal and not an IP block: every Bunkr file fails this way.
+        raise RuntimeError(
+            "gallery-dl on this VPS is outdated: Bunkr changed its "
+            "signing server, so resolving every Bunkr link fails with "
+            "404 on /sign. Fix on the VPS:\n"
+            "cd /opt/url-bin && .venv/bin/pip install -U gallery-dl "
+            "&& systemctl restart url-bin\n"
+            f"Last error: {combined}".strip()
+        )
     hosts = ", ".join(hosts_tried) or "unknown CDN host"
     raise RuntimeError(
         f"Bunkr's CDN server refused the connection from this VPS "
