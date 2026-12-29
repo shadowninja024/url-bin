@@ -1,5 +1,9 @@
 # url-bin changelog
 
+## v1.3.4 — 2026-12-29
+- Bunkr sign 403: signer now tries plain / dl.bunkr.cr / bunkr.cr /
+  full-browser header shapes, then a real headless-browser fetch.
+
 ## v1.3.3 — 2026-12-29
 - Bunkr failure message now includes the native resolver's own error
   reason (was only in journalctl), so the failing layer is visible in chat.

@@ -69,6 +69,74 @@ _API_ROOT = "https://dl.bunkr.cr"
 _SIGN_ROOT = "https://glb-apisign.cdn.cr"
 
 
+
+async def _sign_path(session, fid: str, path: str) -> dict:
+    """Get {token, ex} for a media path, trying every known header shape.
+
+    glb-apisign answers 403 to some header/IP combos, so try plain,
+    dl.bunkr.cr referer/origin, bunkr.cr referer/origin, full browser
+    headers, then a real headless-browser fetch as last resort.
+    """
+    variants = [
+        {},
+        {"Referer": f"{_API_ROOT}/file/{fid}", "Origin": _API_ROOT},
+        {"Referer": "https://bunkr.cr/", "Origin": "https://bunkr.cr"},
+        {"Referer": f"{_API_ROOT}/file/{fid}",
+         "Accept": "application/json, text/plain, */*",
+         "Accept-Language": "en-US,en;q=0.9",
+         "Sec-Fetch-Dest": "empty", "Sec-Fetch-Mode": "cors",
+         "Sec-Fetch-Site": "cross-site"},
+    ]
+    last: Exception | None = None
+    for headers in variants:
+        try:
+            async with session.get(
+                _SIGN_ROOT + "/sign", params={"path": path},
+                headers=headers, proxy=_proxy(),
+            ) as resp:
+                if resp.status == 200:
+                    data = await resp.json(content_type=None)
+                    if isinstance(data, dict) and data.get("token"):
+                        return data
+                    last = RuntimeError(f"sign 200 but no token: {str(data)[:120]}")
+                else:
+                    last = RuntimeError(f"sign HTTP {resp.status}")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            last = exc
+    # Last resort: real browser fetch (passes TLS/JS checks aiohttp cannot).
+    try:
+        from playwright.async_api import async_playwright
+        browser_name = os.getenv("KBJ_BROWSER", "firefox")
+        async with async_playwright() as pw:
+            browser = await getattr(pw, browser_name).launch(headless=True)
+            try:
+                page = await browser.new_page(user_agent=USER_AGENT)
+                await page.goto(f"{_API_ROOT}/file/{fid}",
+                                wait_until="domcontentloaded", timeout=45000)
+                data = await page.evaluate(
+                    """async (path) => {
+                        const r = await fetch(
+                          'https://glb-apisign.cdn.cr/sign?path=' +
+                          encodeURIComponent(path));
+                        return {status: r.status, body: await r.text()};
+                    }""", path)
+                if data.get("status") == 200:
+                    import json as _json
+                    parsed = _json.loads(data["body"])
+                    if parsed.get("token"):
+                        return parsed
+                last = RuntimeError(f"browser sign HTTP {data.get('status')}")
+            finally:
+                await browser.close()
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        last = RuntimeError(f"{last}; browser sign failed: {exc}")
+    raise RuntimeError(str(last))
+
+
 async def _native_resolve(url: str) -> list[str]:
     """Resolve a Bunkr file/album link to signed CDN URLs without gallery-dl."""
     parsed = urlparse(url)
@@ -126,12 +194,7 @@ async def _native_resolve(url: str) -> list[str]:
                 ) as resp:
                     resp.raise_for_status()
                     info = await resp.json(content_type=None)
-                async with session.get(
-                    _SIGN_ROOT + "/sign", params={"path": info["path"]},
-                    headers=api_headers, proxy=_proxy(),
-                ) as resp:
-                    resp.raise_for_status()
-                    sign = await resp.json(content_type=None)
+                sign = await _sign_path(session, fid, info["path"])
                 if info.get("original"):
                     sign["n"] = info["original"]
                 links.append(f"{info['mediafiles']}{info['path']}?{urlencode(sign)}")
