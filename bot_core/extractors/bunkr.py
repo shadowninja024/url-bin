@@ -105,7 +105,30 @@ async def _sign_path(session, fid: str, path: str) -> dict:
             raise
         except Exception as exc:
             last = exc
-    # Last resort: real browser fetch (passes TLS/JS checks aiohttp cannot).
+    # Chrome/Firefox TLS impersonation (sign server 403s plain aiohttp TLS).
+    try:
+        from curl_cffi.requests import AsyncSession as _CurlSession
+        for target in ("chrome", "firefox"):
+            try:
+                async with _CurlSession(impersonate=target) as cs:
+                    resp = await cs.get(
+                        _SIGN_ROOT + "/sign", params={"path": path},
+                        headers={"User-Agent": USER_AGENT,
+                                 "Referer": f"{_API_ROOT}/file/{fid}"},
+                        proxy=_proxy(), timeout=30)
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        if isinstance(data, dict) and data.get("token"):
+                            return data
+                    last = RuntimeError(f"curl_cffi {target} sign HTTP {resp.status_code}")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                last = RuntimeError(f"curl_cffi {target}: {exc}")
+    except ImportError:
+        last = RuntimeError(f"{last}; curl_cffi not installed")
+    # Last resort: real browser, navigating straight to the sign URL
+    # (in-page fetch hits CORS/NetworkError; top-level navigation does not).
     try:
         from playwright.async_api import async_playwright
         browser_name = os.getenv("KBJ_BROWSER", "firefox")
@@ -115,13 +138,13 @@ async def _sign_path(session, fid: str, path: str) -> dict:
                 page = await browser.new_page(user_agent=USER_AGENT)
                 await page.goto(f"{_API_ROOT}/file/{fid}",
                                 wait_until="domcontentloaded", timeout=45000)
-                data = await page.evaluate(
-                    """async (path) => {
-                        const r = await fetch(
-                          'https://glb-apisign.cdn.cr/sign?path=' +
-                          encodeURIComponent(path));
-                        return {status: r.status, body: await r.text()};
-                    }""", path)
+                from urllib.parse import quote as _quote
+                resp = await page.goto(
+                    _SIGN_ROOT + "/sign?path=" + _quote(path, safe=""),
+                    wait_until="domcontentloaded", timeout=45000)
+                data = {"status": resp.status if resp else 0,
+                        "body": await page.evaluate(
+                            "() => document.body ? document.body.innerText : ''")}
                 if data.get("status") == 200:
                     import json as _json
                     parsed = _json.loads(data["body"])

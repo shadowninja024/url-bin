@@ -1,5 +1,10 @@
 # url-bin changelog
 
+## v1.3.5 — 2026-12-29
+- Bunkr sign 403: curl_cffi Chrome/Firefox TLS impersonation for the
+  signer; browser fallback navigates straight to the sign URL
+  (in-page fetch died with NetworkError/CORS).
+
 ## v1.3.4 — 2026-12-29
 - Bunkr sign 403: signer now tries plain / dl.bunkr.cr / bunkr.cr /
   full-browser header shapes, then a real headless-browser fetch.
