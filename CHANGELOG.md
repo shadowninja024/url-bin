@@ -1,5 +1,11 @@
 # url-bin changelog
 
+## v1.3.2 — 2026-12-29
+- Native Bunkr resolver (page file ids -> dl.bunkr.cr/api/_001_v2 ->
+  glb-apisign.cdn.cr/sign, mirror-domain fallback on Cloudflare
+  challenge). Bunkr no longer depends on the VPS gallery-dl version;
+  gallery-dl remains as fallback only.
+
 ## v1.3.1 — 2026-12-29
 - Bunkr /sign 404 (Bunkr moved signing to glb-apisign.cdn.cr; old
   gallery-dl calls dead bunkr.fi/bunkr.by hosts, every file fails) now

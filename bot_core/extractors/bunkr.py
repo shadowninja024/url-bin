@@ -24,7 +24,7 @@ import os
 import socket
 import sys
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlencode
 
 import aiohttp
 
@@ -55,8 +55,103 @@ def _referer(url: str) -> str:
     return f"{p.scheme}://{p.netloc}/" if p.netloc else "https://bunkr.cr/"
 
 
+
+# --- Native resolver (2026-12-29) -------------------------------------------
+# Bunkr moved signing to glb-apisign.cdn.cr; old gallery-dl versions call
+# dead bunkr.<tld>/sign hosts (404 on every file). Resolve natively so the
+# bot no longer depends on the VPS gallery-dl version for Bunkr.
+import re as _re
+
+_BUNKR_MIRRORS = ("bunkr.cr", "bunkr.si", "bunkr.ci", "bunkr.sk", "bunkr.ph",
+                  "bunkr.ps", "bunkr.lv", "bunkr.ws", "bunkr.black",
+                  "bunkr.red", "bunkr.media", "bunkr.site", "bunkr.ac")
+_API_ROOT = "https://dl.bunkr.cr"
+_SIGN_ROOT = "https://glb-apisign.cdn.cr"
+
+
+async def _native_resolve(url: str) -> list[str]:
+    """Resolve a Bunkr file/album link to signed CDN URLs without gallery-dl."""
+    parsed = urlparse(url)
+    path = parsed.path
+    hosts = []
+    if parsed.netloc:
+        hosts.append(parsed.netloc)
+    hosts += [h for h in _BUNKR_MIRRORS if h not in hosts]
+
+    timeout = aiohttp.ClientTimeout(total=120, sock_connect=20, sock_read=60)
+    connector = aiohttp.TCPConnector(family=socket.AF_INET)
+    headers = {"User-Agent": USER_AGENT}
+    async with aiohttp.ClientSession(
+        timeout=timeout, headers=headers, connector=connector
+    ) as session:
+        file_ids: list[str] = []
+        last_exc: Exception | None = None
+        for host in hosts:
+            try:
+                if path.startswith("/a/"):
+                    page_url = f"https://{host}{path}?advanced=1"
+                else:
+                    page_url = f"https://{host}{path}"
+                async with session.get(page_url, proxy=_proxy()) as resp:
+                    if resp.status >= 400:
+                        last_exc = RuntimeError(f"{host} HTTP {resp.status}")
+                        continue
+                    page = await resp.text()
+                if "cloudflare" in page[:2000].lower() and "challenge" in page[:4000].lower():
+                    last_exc = RuntimeError(f"{host} Cloudflare challenge")
+                    continue
+                if path.startswith("/a/"):
+                    file_ids = _re.findall(r"\bid:\s*(\d+)", page.split("window.albumFiles")[-1])
+                else:
+                    m = _re.search(r'data-file-id="(\d+)"', page)
+                    file_ids = [m.group(1)] if m else []
+                if file_ids:
+                    break
+                last_exc = RuntimeError(f"{host}: no file ids in page")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                last_exc = exc
+        if not file_ids:
+            raise RuntimeError(f"native Bunkr resolve failed: {last_exc}")
+
+        api_headers = {"Referer": _API_ROOT + "/", "Origin": _API_ROOT}
+        links: list[str] = []
+        errors: list[str] = []
+        for fid in file_ids:
+            try:
+                async with session.post(
+                    _API_ROOT + "/api/_001_v2", json={"id": fid},
+                    headers=api_headers, proxy=_proxy(),
+                ) as resp:
+                    resp.raise_for_status()
+                    info = await resp.json(content_type=None)
+                async with session.get(
+                    _SIGN_ROOT + "/sign", params={"path": info["path"]},
+                    headers=api_headers, proxy=_proxy(),
+                ) as resp:
+                    resp.raise_for_status()
+                    sign = await resp.json(content_type=None)
+                if info.get("original"):
+                    sign["n"] = info["original"]
+                links.append(f"{info['mediafiles']}{info['path']}?{urlencode(sign)}")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                errors.append(f"id {fid}: {exc}")
+        if not links:
+            raise RuntimeError("native Bunkr resolve failed: " + "; ".join(errors[:3]))
+        return links
+
+
 async def _resolve_urls(url: str) -> list[str]:
-    """Ask gallery-dl for the real CDN links only (no download)."""
+    """Signed CDN links: native resolver first, gallery-dl as fallback."""
+    try:
+        return await _native_resolve(url)
+    except asyncio.CancelledError:
+        raise
+    except Exception as native_exc:
+        print(f"[bunkr] native resolve failed, trying gallery-dl: {native_exc}", flush=True)
     cmd = [sys.executable, "-m", "gallery_dl", "--force-ipv4", "-g", url]
     cookies = cookies_path()
     if cookies:
