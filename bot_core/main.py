@@ -36,7 +36,7 @@ load_dotenv()
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 API_ID = int(os.environ["API_ID"])
 API_HASH = os.environ["API_HASH"]
-VERSION = "1.6.2"  # bump + CHANGELOG.md entry on every update
+VERSION = "1.6.3"  # bump + CHANGELOG.md entry on every update
 
 MAX_FILE_BYTES = int(os.getenv("MAX_FILE_BYTES", str(2 * 1024 * 1024 * 1024)))
 DOWNLOAD_DIR = Path(os.getenv("DOWNLOAD_DIR", "downloads")).resolve()
@@ -254,13 +254,18 @@ async def process_job(
         upload_tasks: list[asyncio.Task] = []
         upload_sem = asyncio.Semaphore(2)
         async def _pipe_upload(fp: Path) -> None:
-            async with upload_sem:
+            job.progress.album_uploading += 1
+            print(f"[pipeline] uploading {fp.name}", flush=True)
+            try:
+             async with upload_sem:
                 try:
                     n = await upload_files(message.chat.id, [fp], job, pipeline=True)
                     if n:
                         job.progress.album_uploaded += 1
                 except Exception as exc:
                     print(f"[pipeline] upload {fp.name} failed: {exc}", flush=True)
+            finally:
+                job.progress.album_uploading -= 1
         if source_type == SourceType.BUNKR:
             async def _on_ready(fp: Path) -> None:
                 pipelined.add(fp)

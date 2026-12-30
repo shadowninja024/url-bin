@@ -1,5 +1,9 @@
 # url-bin changelog
 
+## v1.6.3 — 2026-12-30
+- Album status shows files uploading right now (pipeline uploads
+  were running but invisible until first file finished).
+
 ## v1.6.2 — 2026-12-30
 - /update command: git pull + pip install + restart bot in place
   from Telegram (VPS and PC), no need to touch the machine.

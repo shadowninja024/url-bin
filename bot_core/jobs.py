@@ -78,6 +78,7 @@ class Progress:
     album_done: int = 0         # files fully downloaded
     album_bytes: int = 0        # bytes of finished album files
     album_uploaded: int = 0     # files already sent to Telegram
+    album_uploading: int = 0    # files uploading right now
     on_file_ready: object = None  # async callback(Path) for pipelined upload
     seeds: int | None = None   # torrent: connected seeders
     peers: int | None = None   # torrent: connected leechers
@@ -159,7 +160,7 @@ class Job:
             lines.append(f"[{bar(pct)}] {pct:.0f}%")
         if p.album_total > 1:
             left = p.album_total - p.album_done
-            lines.append(f"📦 Album: {p.album_done}/{p.album_total} downloaded · {left} remaining · ⬆️ {p.album_uploaded} uploaded")
+            lines.append(f"📦 Album: {p.album_done}/{p.album_total} downloaded · {left} remaining · ⬆️ {p.album_uploaded} uploaded · {p.album_uploading} uploading now")
             lines.append(f"💾 Album total so far: {human_size(p.album_bytes + (p.done if p.phase == 'download' else 0))}")
         lines.append(f"⏱ Elapsed {human_time(time.time() - self.created)}")
         return "\n".join(lines)
