@@ -1,5 +1,10 @@
 # url-bin changelog
 
+## v1.5.9 — 2026-12-30
+- Album progress: status shows [current/total] file, album
+  downloaded/remaining count, album bytes so far; final Done
+  message shows files sent, total size, total time.
+
 ## v1.5.8 — 2026-12-30
 - Bunkr album fix: albumFiles parsing used last occurrence (0 ids on
   pages mentioning it again -> slow gallery-dl fallback, stuck 0 B).

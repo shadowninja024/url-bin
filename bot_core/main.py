@@ -36,7 +36,7 @@ load_dotenv()
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 API_ID = int(os.environ["API_ID"])
 API_HASH = os.environ["API_HASH"]
-VERSION = "1.5.8"  # bump + CHANGELOG.md entry on every update
+VERSION = "1.5.9"  # bump + CHANGELOG.md entry on every update
 
 MAX_FILE_BYTES = int(os.getenv("MAX_FILE_BYTES", str(2 * 1024 * 1024 * 1024)))
 DOWNLOAD_DIR = Path(os.getenv("DOWNLOAD_DIR", "downloads")).resolve()
@@ -251,7 +251,8 @@ async def process_job(
             raise RuntimeError("No downloadable files within the 2 GB limit were found.")
         sent = await upload_files(message.chat.id, files, job)
         tick_task.cancel()
-        await safe_edit(status, f"✅ Done - {sent} file(s) sent.\n⏱ Total time {human_time(time.time() - job.created)}")
+        total_size = sum(f.stat().st_size for f in files if f.exists())
+        await safe_edit(status, f"✅ Done - {sent} file(s) sent.\n💾 Total size {human_size(total_size)}\n⏱ Total time {human_time(time.time() - job.created)}")
     except asyncio.CancelledError:
         if tick_task:
             tick_task.cancel()

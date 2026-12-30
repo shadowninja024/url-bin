@@ -501,6 +501,10 @@ async def download_bunkr(
             last_error = exc
             continue
         total_links = max(total_links, len(links))
+        if progress and len(links) > 1:
+            progress.album_total = len(links)
+            progress.album_done = len(done)
+            progress.album_bytes = sum(f.stat().st_size for f in done.values())
         for i, link in enumerate(links):
             if i in done:
                 continue
@@ -508,9 +512,13 @@ async def download_bunkr(
             if host not in hosts_tried:
                 hosts_tried.append(host)
             try:
+                if progress and len(links) > 1:
+                    progress.name = f"[{len(done) + 1}/{len(links)}] downloading…"
                 done[i] = await _download_cdn(link, job_dir, max_bytes, referer, progress)
                 if progress and len(links) > 1:
-                    progress.name = f"({len(done)}/{len(links)}) {progress.name}"
+                    progress.album_done = len(done)
+                    progress.album_bytes = sum(f.stat().st_size for f in done.values())
+                    progress.name = f"[{len(done)}/{len(links)}] {done[i].name}"
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

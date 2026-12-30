@@ -74,6 +74,9 @@ class Progress:
     pct: float | None = None  # explicit percent (used while converting)
     watch_dir: Path | None = None  # if set, bytes are measured from this folder
     speed: float = 0.0
+    album_total: int = 0        # files in album (0 = single file)
+    album_done: int = 0         # files fully downloaded
+    album_bytes: int = 0        # bytes of finished album files
     seeds: int | None = None   # torrent: connected seeders
     peers: int | None = None   # torrent: connected leechers
     _t: float = 0.0
@@ -152,5 +155,9 @@ class Job:
         elif p.phase == "convert":
             pct = p.pct or 0.0
             lines.append(f"[{bar(pct)}] {pct:.0f}%")
+        if p.album_total > 1:
+            left = p.album_total - p.album_done
+            lines.append(f"📦 Album: {p.album_done}/{p.album_total} downloaded · {left} remaining")
+            lines.append(f"💾 Album total so far: {human_size(p.album_bytes + (p.done if p.phase == 'download' else 0))}")
         lines.append(f"⏱ Elapsed {human_time(time.time() - self.created)}")
         return "\n".join(lines)
