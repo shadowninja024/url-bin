@@ -1,5 +1,10 @@
 # url-bin changelog
 
+## v1.5.4 — 2026-12-30
+- Bunkr downloads use 8 parallel range connections for files >=8 MB
+  (CDN throttles single connection to ~100 KB/s). Falls back to
+  single connection when server does not accept ranges.
+
 ## v1.5.3 — 2026-12-30
 - Bunkr signer auto-discovery: before signing, scan dl.bunkr.cr file
   page + bunkr.cr for current *.cdn.cr sign/api hosts and try those

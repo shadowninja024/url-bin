@@ -385,10 +385,41 @@ async def _download_cdn(
                 out_path = job_dir / f"{stem} ({n}){suffix}"
                 n += 1
             filename = out_path.name
-            written = 0
+            total = resp.content_length or 0
             if progress:
                 progress.name, progress.done = filename, 0
-                progress.total = resp.content_length or 0
+                progress.total = total
+            # Parallel range download: Bunkr CDN throttles single
+            # connections hard (~100 KB/s seen); 8 ranges fix speed.
+            if total >= 8 * 1024 * 1024 and "bytes" in resp.headers.get("Accept-Ranges", ""):
+                final_url = str(resp.url)
+                parts = 8
+                seg = (total + parts - 1) // parts
+                done_bytes = [0]
+                async def _part(i: int) -> None:
+                    start, end = i * seg, min(total - 1, (i + 1) * seg - 1)
+                    async with session.get(
+                        final_url, proxy=_proxy(),
+                        headers={"Range": f"bytes={start}-{end}"},
+                    ) as r:
+                        r.raise_for_status()
+                        with out_path.open("r+b") as f:
+                            f.seek(start)
+                            async for chunk in r.content.iter_chunked(1024 * 1024):
+                                if chunk:
+                                    f.write(chunk)
+                                    done_bytes[0] += len(chunk)
+                                    if progress:
+                                        progress.done = done_bytes[0]
+                try:
+                    with out_path.open("wb") as f:
+                        f.truncate(total)
+                    await asyncio.gather(*(_part(i) for i in range(parts)))
+                except BaseException:
+                    out_path.unlink(missing_ok=True)
+                    raise
+                return out_path
+            written = 0
             try:
                 with out_path.open("wb") as f:
                     async for chunk in resp.content.iter_chunked(1024 * 1024):
