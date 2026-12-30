@@ -1,5 +1,10 @@
 # url-bin changelog
 
+## v1.4.3 — 2026-12-30
+- Windows fast crypto: TgCrypto-pyrofork (prebuilt win_amd64 wheel
+  for Python 3.12, verified on PyPI) instead of pure-Python AES.
+  Upload encryption no longer the bottleneck on PC bot.
+
 ## v1.4.2 — 2026-12-30
 - tgcrypto skipped on Windows (no wheel for Python 3.12, needs
   Visual C++ Build Tools to compile; failure blocked whole package
