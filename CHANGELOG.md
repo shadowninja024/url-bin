@@ -1,5 +1,8 @@
 # url-bin changelog
 
+## v1.6.4 — 2026-12-30
+- Fix /update: missing sys import.
+
 ## v1.6.3 — 2026-12-30
 - Album status shows files uploading right now (pipeline uploads
   were running but invisible until first file finished).
