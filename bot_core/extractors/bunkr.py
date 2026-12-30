@@ -393,7 +393,7 @@ async def _download_cdn(
             # connections hard (~100 KB/s seen); 8 ranges fix speed.
             if total >= 8 * 1024 * 1024 and "bytes" in resp.headers.get("Accept-Ranges", ""):
                 final_url = str(resp.url)
-                parts = 8
+                parts = 16
                 seg = (total + parts - 1) // parts
                 done_bytes = [0]
                 async def _part(i: int) -> None:

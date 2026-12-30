@@ -1,5 +1,11 @@
 # url-bin changelog
 
+## v1.5.7 — 2026-12-30
+- Parallel downloading (reel Sagar shared: servers limit per
+  connection, many connections = faster): direct + Bunkr range
+  workers 8 -> 16, aria2 connections/split 8 -> 16. yt-dlp already
+  16 concurrent fragments, upload already 8 parallel.
+
 ## v1.5.6 — 2026-12-30
 - Universal stall guard: a download layer with no progress for 90s
   is cancelled and next layer tries, instead of hanging on a tiny

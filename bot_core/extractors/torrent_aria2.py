@@ -24,8 +24,8 @@ async def download_torrent(
         "aria2c",
         "--dir", str(job_dir),
         "--seed-time=0",
-        "--max-connection-per-server=8",
-        "--split=8",
+        "--max-connection-per-server=16",
+        "--split=16",
         "--bt-stop-timeout=300",       # give up only after 5 min with zero speed
         "--bt-max-peers=80",
         "--enable-dht=true",

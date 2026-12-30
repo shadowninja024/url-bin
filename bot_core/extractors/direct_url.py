@@ -94,7 +94,7 @@ async def download_direct(
     return [out_path] if out_path.exists() else []
 
 
-async def _download_parallel(session, url, out_path, total, progress, workers=8):
+async def _download_parallel(session, url, out_path, total, progress, workers=16):
     part_size = (total + workers - 1) // workers
     ranges = [
         (i * part_size, min(total - 1, (i + 1) * part_size - 1))
