@@ -1,5 +1,10 @@
 # url-bin changelog
 
+## v1.4.6 — 2026-12-30
+- UPDATE-BOT.bat also installs Playwright Firefox (installer step
+  was skipped when package install failed earlier, so browser-sign
+  fallback had no browser).
+
 ## v1.4.5 — 2026-12-30
 - /status real values on Windows via psutil (CPU, RAM, network,
   server uptime) instead of n/a. Linux /proc path unchanged.
