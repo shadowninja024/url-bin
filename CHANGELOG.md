@@ -1,5 +1,10 @@
 # url-bin changelog
 
+## v1.4.1 — 2026-12-30
+- Windows installer fix: packages install via .venv\Scripts\python
+  -m pip explicitly (activate/pip could target wrong Python, leaving
+  dotenv missing), with import check and clear error stop.
+
 ## v1.4.0 — 2026-12-30
 - Windows PC/laptop edition: windows/install-url-bin-pc.bat installs
   Python/Git/ffmpeg/aria2/Deno, clones the bot, sets up venv +

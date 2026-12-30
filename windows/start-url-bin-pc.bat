@@ -7,7 +7,6 @@ if not exist .env (
   exit /b 1
 )
 set "PATH=%LOCALAPPDATA%\Microsoft\WinGet\Links;%PATH%"
-call .venv\Scripts\activate.bat
 echo Starting url-bin PC bot... keep this window open. Ctrl+C stops it.
-python -m bot_core.main
+.venv\Scripts\python -m bot_core.main
 pause

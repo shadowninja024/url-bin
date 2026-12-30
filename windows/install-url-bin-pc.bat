@@ -28,14 +28,29 @@ if exist "%BOTDIR%\.git" (
 
 echo [4/7] Creating Python environment...
 py -3.12 -m venv .venv 2>nul || python -m venv .venv
-call .venv\Scripts\activate.bat
+if not exist .venv\Scripts\python.exe (
+  echo ERROR: Python environment was not created. Install Python 3.12, then run this again.
+  pause
+  exit /b 1
+)
 
 echo [5/7] Installing bot packages (takes a few minutes)...
-python -m pip install -U pip
-pip install -U -r requirements.txt curl_cffi yt-dlp-ejs
+.venv\Scripts\python -m pip install -U pip
+.venv\Scripts\python -m pip install -U -r requirements.txt curl_cffi yt-dlp-ejs
+if errorlevel 1 (
+  echo ERROR: package install failed. Check internet, then run UPDATE-BOT.bat
+  pause
+  exit /b 1
+)
+.venv\Scripts\python -c "import dotenv, pyrogram, yt_dlp, gallery_dl; print('packages OK')"
+if errorlevel 1 (
+  echo ERROR: packages missing after install. Run UPDATE-BOT.bat
+  pause
+  exit /b 1
+)
 
 echo [6/7] Installing headless Firefox for browser-sniff sites...
-python -m playwright install firefox
+.venv\Scripts\python -m playwright install firefox
 
 echo [7/7] Creating start/update shortcuts...
 copy /Y windows\start-url-bin-pc.bat "%BOTDIR%\START-BOT.bat" >nul
