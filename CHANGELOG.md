@@ -1,5 +1,11 @@
 # url-bin changelog
 
+## v1.4.2 — 2026-12-30
+- tgcrypto skipped on Windows (no wheel for Python 3.12, needs
+  Visual C++ Build Tools to compile; failure blocked whole package
+  install incl. dotenv). Pyrogram works without it, slightly slower
+  crypto. VPS/Linux unchanged.
+
 ## v1.4.1 — 2026-12-30
 - Windows installer fix: packages install via .venv\Scripts\python
   -m pip explicitly (activate/pip could target wrong Python, leaving
