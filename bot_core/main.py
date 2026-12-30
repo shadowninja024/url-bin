@@ -36,7 +36,7 @@ load_dotenv()
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 API_ID = int(os.environ["API_ID"])
 API_HASH = os.environ["API_HASH"]
-VERSION = "1.6.0"  # bump + CHANGELOG.md entry on every update
+VERSION = "1.6.1"  # bump + CHANGELOG.md entry on every update
 
 MAX_FILE_BYTES = int(os.getenv("MAX_FILE_BYTES", str(2 * 1024 * 1024 * 1024)))
 DOWNLOAD_DIR = Path(os.getenv("DOWNLOAD_DIR", "downloads")).resolve()
@@ -363,7 +363,7 @@ async def start_handler(_, message: Message) -> None:
         f"**url-bin** v{VERSION} is ready.\nSend one or many direct links, social media URLs, Bunkr links, "
         f"magnet links, or `.torrent` files and I'll upload files (up to 2 GB) to {chat_mode}.\n"
         f"Several links run in parallel when RAM and disk allow, the rest wait in a queue.\n"
-        f"Use /status to see server health and ongoing downloads."
+        f"Use /status for server health, /cleanup to clear old download folders."
     )
 
 
@@ -372,6 +372,55 @@ async def status_handler(_, message: Message) -> None:
     if not is_authorized(message):
         return
     await message.reply_text(await status_text(DOWNLOAD_DIR), parse_mode=ParseMode.DISABLED)
+
+
+def _cleanup_downloads(max_age_hours: float = 1.0) -> tuple[int, int]:
+    """Delete finished job folders older than max_age_hours.
+
+    Active job folders are never touched. Returns (folders, bytes).
+    """
+    import shutil as _sh
+    active = {str(j.dir) for j in JOBS.values() if j.dir}
+    removed = freed = 0
+    now = time.time()
+    if DOWNLOAD_DIR.exists():
+        for child in DOWNLOAD_DIR.iterdir():
+            if str(child) in active:
+                continue
+            try:
+                if now - child.stat().st_mtime < max_age_hours * 3600:
+                    continue
+                size = sum(f.stat().st_size for f in child.rglob("*") if f.is_file()) if child.is_dir() else child.stat().st_size
+                _sh.rmtree(child, ignore_errors=True) if child.is_dir() else child.unlink(missing_ok=True)
+                removed += 1
+                freed += size
+            except OSError:
+                pass
+    return removed, freed
+
+
+async def _auto_cleanup_loop() -> None:
+    """Clear old download folders every 6 hours automatically."""
+    while True:
+        await asyncio.sleep(6 * 3600)
+        try:
+            removed, freed = _cleanup_downloads(1.0)
+            if removed:
+                print(f"[cleanup] removed {removed} old folder(s), freed {human_size(freed)}", flush=True)
+        except Exception as exc:
+            print(f"[cleanup] failed: {exc}", flush=True)
+
+
+@app.on_message(filters.command("cleanup"))
+async def cleanup_handler(_, message: Message) -> None:
+    if not is_authorized(message):
+        return
+    removed, freed = _cleanup_downloads(0)  # everything not active, now
+    await message.reply_text(
+        f"🧹 Cleanup done: removed {removed} old folder(s), freed {human_size(freed)}.\n"
+        "Active downloads were not touched. Auto-cleanup also runs every 6 hours.",
+        parse_mode=ParseMode.DISABLED,
+    )
 
 
 @app.on_callback_query(filters.regex(r"^cancel:(\d+)$"))
@@ -415,7 +464,7 @@ async def youtube_quality_handler(_, cb: CallbackQuery) -> None:
     spawn(process_job(pending["message"], SourceType.SOCIAL, pending["url"],
                       format_selector=opt["selector"]))
 
-@app.on_message(filters.text & ~filters.command(["start", "status"]))
+@app.on_message(filters.text & ~filters.command(["start", "status", "cleanup"]))
 async def url_handler(_, message: Message) -> None:
     if not is_authorized(message):
         return
@@ -471,4 +520,10 @@ async def torrent_file_handler(_, message: Message) -> None:
 
 if __name__ == "__main__":
     DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    _cleanup_downloads(1.0)
+    import threading as _th
+    def _cleanup_timer():
+        _cleanup_downloads(1.0)
+        _th.Timer(6 * 3600, _cleanup_timer).start()
+    _th.Timer(6 * 3600, _cleanup_timer).start()
     app.run()

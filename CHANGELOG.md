@@ -1,5 +1,9 @@
 # url-bin changelog
 
+## v1.6.1 — 2026-12-30
+- /cleanup command clears old download folders (active jobs safe)
+  and reports freed space; auto-cleanup every 6 hours + on boot.
+
 ## v1.6.0 — 2026-12-30
 - Bunkr album pipelined upload: each file uploads to Telegram as
   soon as its download finishes (2 parallel), status shows uploaded
