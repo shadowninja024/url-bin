@@ -519,6 +519,8 @@ async def download_bunkr(
                     progress.album_done = len(done)
                     progress.album_bytes = sum(f.stat().st_size for f in done.values())
                     progress.name = f"[{len(done)}/{len(links)}] {done[i].name}"
+                    if progress.on_file_ready:
+                        await progress.on_file_ready(done[i])
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

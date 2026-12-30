@@ -1,5 +1,10 @@
 # url-bin changelog
 
+## v1.6.0 — 2026-12-30
+- Bunkr album pipelined upload: each file uploads to Telegram as
+  soon as its download finishes (2 parallel), status shows uploaded
+  count, instead of waiting for whole album then uploading.
+
 ## v1.5.9 — 2026-12-30
 - Album progress: status shows [current/total] file, album
   downloaded/remaining count, album bytes so far; final Done

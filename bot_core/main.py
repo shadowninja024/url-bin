@@ -36,7 +36,7 @@ load_dotenv()
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 API_ID = int(os.environ["API_ID"])
 API_HASH = os.environ["API_HASH"]
-VERSION = "1.5.9"  # bump + CHANGELOG.md entry on every update
+VERSION = "1.6.0"  # bump + CHANGELOG.md entry on every update
 
 MAX_FILE_BYTES = int(os.getenv("MAX_FILE_BYTES", str(2 * 1024 * 1024 * 1024)))
 DOWNLOAD_DIR = Path(os.getenv("DOWNLOAD_DIR", "downloads")).resolve()
@@ -114,7 +114,7 @@ async def ticker(job: Job, status: Message) -> None:
             await safe_edit(status, text, markup)
 
 
-async def upload_files(chat_id: int, files: list[Path], job: Job) -> int:
+async def upload_files(chat_id: int, files: list[Path], job: Job, pipeline: bool = False) -> int:
     p = job.progress
     files = [f for f in sorted(files) if f.is_file()]
     sent = 0
@@ -139,13 +139,15 @@ async def upload_files(chat_id: int, files: list[Path], job: Job) -> int:
         async with sem:
             video = None
             if fp.suffix.lower() in VIDEO_EXTS:
-                p.set("convert", name=fp.name + tag)
+                if not pipeline:
+                    p.set("convert", name=fp.name + tag)
                 video = await prepare_video(fp, p)
                 if video:
                     fp = video.path
                     if fp.stat().st_size > MAX_FILE_BYTES:
                         return False
-            p.set("upload", name=fp.name + tag)
+            if not pipeline:
+                p.set("upload", name=fp.name + tag)
             if video:
                 await app.send_video(
                     chat_id=chat_id,
@@ -246,10 +248,32 @@ async def process_job(
         job_dir.mkdir(parents=True, exist_ok=True)
         job.progress.set("download")
         job.created = time.time()
+        # Pipelined album upload: send each Bunkr file as soon as it
+        # finishes downloading instead of waiting for the whole album.
+        pipelined: set[Path] = set()
+        upload_tasks: list[asyncio.Task] = []
+        upload_sem = asyncio.Semaphore(2)
+        async def _pipe_upload(fp: Path) -> None:
+            async with upload_sem:
+                try:
+                    n = await upload_files(message.chat.id, [fp], job, pipeline=True)
+                    if n:
+                        job.progress.album_uploaded += 1
+                except Exception as exc:
+                    print(f"[pipeline] upload {fp.name} failed: {exc}", flush=True)
+        if source_type == SourceType.BUNKR:
+            async def _on_ready(fp: Path) -> None:
+                pipelined.add(fp)
+                upload_tasks.append(asyncio.create_task(_pipe_upload(fp)))
+            job.progress.on_file_ready = _on_ready
         files = await run_extractor(source_type, target, job_dir, job.progress, format_selector)
         if not files:
             raise RuntimeError("No downloadable files within the 2 GB limit were found.")
-        sent = await upload_files(message.chat.id, files, job)
+        remaining = [f for f in files if f not in pipelined]
+        sent = await upload_files(message.chat.id, remaining, job) if remaining else 0
+        if upload_tasks:
+            await asyncio.gather(*upload_tasks, return_exceptions=True)
+            sent += job.progress.album_uploaded
         tick_task.cancel()
         total_size = sum(f.stat().st_size for f in files if f.exists())
         await safe_edit(status, f"✅ Done - {sent} file(s) sent.\n💾 Total size {human_size(total_size)}\n⏱ Total time {human_time(time.time() - job.created)}")
