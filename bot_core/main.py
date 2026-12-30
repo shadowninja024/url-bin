@@ -37,7 +37,7 @@ load_dotenv()
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 API_ID = int(os.environ["API_ID"])
 API_HASH = os.environ["API_HASH"]
-VERSION = "1.6.4"  # bump + CHANGELOG.md entry on every update
+VERSION = "1.6.5"  # bump + CHANGELOG.md entry on every update
 
 MAX_FILE_BYTES = int(os.getenv("MAX_FILE_BYTES", str(2 * 1024 * 1024 * 1024)))
 DOWNLOAD_DIR = Path(os.getenv("DOWNLOAD_DIR", "downloads")).resolve()
@@ -458,6 +458,11 @@ async def update_handler(_, message: Message) -> None:
             return
         await safe_edit(status, "✅ Updated. Restarting bot… send /start in ~10 seconds to see new version.")
         await asyncio.sleep(1)
+        if os.name == "nt":
+            # execv mangles paths with spaces on Windows; spawn + exit
+            import subprocess as _sp
+            _sp.Popen([sys.executable, "-m", "bot_core.main"], cwd=str(root))
+            os._exit(0)
         os.execv(sys.executable, [sys.executable, "-m", "bot_core.main"])
     except Exception as exc:
         await safe_edit(status, f"❌ Update failed: {exc}")

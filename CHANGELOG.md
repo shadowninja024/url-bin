@@ -1,5 +1,9 @@
 # url-bin changelog
 
+## v1.6.5 — 2026-12-30
+- Fix /update restart on Windows (execv path-with-spaces error):
+  spawn new process and exit instead.
+
 ## v1.6.4 — 2026-12-30
 - Fix /update: missing sys import.
 
