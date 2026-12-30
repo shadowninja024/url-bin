@@ -1,5 +1,10 @@
 # url-bin changelog
 
+## v1.6.2 — 2026-12-30
+- /update command: git pull + pip install + restart bot in place
+  from Telegram (VPS and PC), no need to touch the machine.
+  Queued jobs lost on restart, like any restart.
+
 ## v1.6.1 — 2026-12-30
 - /cleanup command clears old download folders (active jobs safe)
   and reports freed space; auto-cleanup every 6 hours + on boot.

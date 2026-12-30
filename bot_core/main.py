@@ -36,7 +36,7 @@ load_dotenv()
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 API_ID = int(os.environ["API_ID"])
 API_HASH = os.environ["API_HASH"]
-VERSION = "1.6.1"  # bump + CHANGELOG.md entry on every update
+VERSION = "1.6.2"  # bump + CHANGELOG.md entry on every update
 
 MAX_FILE_BYTES = int(os.getenv("MAX_FILE_BYTES", str(2 * 1024 * 1024 * 1024)))
 DOWNLOAD_DIR = Path(os.getenv("DOWNLOAD_DIR", "downloads")).resolve()
@@ -363,7 +363,7 @@ async def start_handler(_, message: Message) -> None:
         f"**url-bin** v{VERSION} is ready.\nSend one or many direct links, social media URLs, Bunkr links, "
         f"magnet links, or `.torrent` files and I'll upload files (up to 2 GB) to {chat_mode}.\n"
         f"Several links run in parallel when RAM and disk allow, the rest wait in a queue.\n"
-        f"Use /status for server health, /cleanup to clear old download folders."
+        f"Use /status for server health, /cleanup to clear old folders, /update to pull latest code + restart."
     )
 
 
@@ -423,6 +423,40 @@ async def cleanup_handler(_, message: Message) -> None:
     )
 
 
+@app.on_message(filters.command("update"))
+async def update_handler(_, message: Message) -> None:
+    """Pull latest code from GitHub, install deps, restart bot in place.
+
+    Works on VPS (systemd) and PC: process replaces itself, no need
+    to touch the machine. Queued jobs are lost on restart.
+    """
+    if not is_authorized(message):
+        return
+    status = await message.reply_text(f"⬆️ Updating from v{VERSION}… pulling GitHub", parse_mode=ParseMode.DISABLED)
+    root = Path(__file__).resolve().parent.parent
+    async def _run(*cmd: str) -> tuple[int, str]:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd, cwd=str(root),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=600)
+        return proc.returncode or 0, out.decode(errors="replace")[-500:]
+    try:
+        rc, out = await _run("git", "pull")
+        if rc != 0:
+            await safe_edit(status, f"❌ git pull failed:\n{out}")
+            return
+        await safe_edit(status, "⬆️ Pulled. Installing requirements…")
+        rc, out = await _run(sys.executable, "-m", "pip", "install", "-q", "-r", "requirements.txt")
+        if rc != 0:
+            await safe_edit(status, f"❌ pip install failed:\n{out}")
+            return
+        await safe_edit(status, "✅ Updated. Restarting bot… send /start in ~10 seconds to see new version.")
+        await asyncio.sleep(1)
+        os.execv(sys.executable, [sys.executable, "-m", "bot_core.main"])
+    except Exception as exc:
+        await safe_edit(status, f"❌ Update failed: {exc}")
+
+
 @app.on_callback_query(filters.regex(r"^cancel:(\d+)$"))
 async def cancel_handler(_, cb: CallbackQuery) -> None:
     job = JOBS.get(int(cb.matches[0].group(1)))
@@ -464,7 +498,7 @@ async def youtube_quality_handler(_, cb: CallbackQuery) -> None:
     spawn(process_job(pending["message"], SourceType.SOCIAL, pending["url"],
                       format_selector=opt["selector"]))
 
-@app.on_message(filters.text & ~filters.command(["start", "status", "cleanup"]))
+@app.on_message(filters.text & ~filters.command(["start", "status", "cleanup", "update"]))
 async def url_handler(_, message: Message) -> None:
     if not is_authorized(message):
         return
