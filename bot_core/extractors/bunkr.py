@@ -105,39 +105,43 @@ async def _sign_path(session, fid: str, path: str) -> dict:
          "Sec-Fetch-Dest": "empty", "Sec-Fetch-Mode": "cors",
          "Sec-Fetch-Site": "cross-site"},
     ]
-    # Auto-discover current signer host from Bunkr pages, so a host
-    # move does not break signing again. Known hosts tried first.
-    sign_hosts = [_SIGN_ROOT, _SIGN_FALLBACK]
-    try:
-        for probe in (f"{_API_ROOT}/file/{fid}", "https://bunkr.cr/"):
-            async with session.get(probe, proxy=_proxy()) as resp:
-                if resp.status == 200:
-                    html = await resp.text()
-                    for host in _re.findall(r"https://([a-z0-9-]+\.cdn\.cr)", html):
-                        root = f"https://{host}"
-                        if root not in sign_hosts and ("sign" in host or "api" in host):
-                            sign_hosts.insert(0, root)
-    except Exception:
-        pass
+    # Auto-discover current signer host from Bunkr pages (cached, so
+    # albums do not re-probe per file), known hosts as fallback.
+    if _sign_hosts_cache[0]:
+        sign_hosts = list(_sign_hosts_cache[0])
+    else:
+        sign_hosts = [_SIGN_ROOT, _SIGN_FALLBACK]
+        try:
+            for probe in (f"{_API_ROOT}/file/{fid}", "https://bunkr.cr/"):
+                async with session.get(probe, proxy=_proxy()) as resp:
+                    if resp.status == 200:
+                        html = await resp.text()
+                        for host in _re.findall(r"https://([a-z0-9-]+\.cdn\.cr)", html):
+                            root = f"https://{host}"
+                            if root not in sign_hosts and ("sign" in host or "api" in host):
+                                sign_hosts.insert(0, root)
+        except Exception:
+            pass
+        _sign_hosts_cache[0] = list(sign_hosts)
     last: Exception | None = None
     for sign_root in sign_hosts:
-     for headers in variants:
-        try:
-            async with session.get(
-                sign_root + "/sign", params={"path": path},
-                headers=headers, proxy=_proxy(),
-            ) as resp:
-                if resp.status == 200:
-                    data = await resp.json(content_type=None)
-                    if isinstance(data, dict) and data.get("token"):
-                        return data
-                    last = RuntimeError(f"sign 200 but no token: {str(data)[:120]}")
-                else:
-                    last = RuntimeError(f"sign HTTP {resp.status}")
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            last = exc
+        for headers in variants:
+            try:
+                async with session.get(
+                    sign_root + "/sign", params={"path": path},
+                    headers=headers, proxy=_proxy(),
+                ) as resp:
+                    if resp.status == 200:
+                        data = await resp.json(content_type=None)
+                        if isinstance(data, dict) and data.get("token"):
+                            return data
+                        last = RuntimeError(f"sign 200 but no token: {str(data)[:120]}")
+                    else:
+                        last = RuntimeError(f"sign HTTP {resp.status}")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                last = exc
     # Chrome/Firefox TLS impersonation (sign server 403s plain aiohttp TLS).
     try:
         from curl_cffi.requests import AsyncSession as _CurlSession
@@ -250,7 +254,7 @@ async def _native_resolve(url: str) -> list[str]:
                     last_exc = RuntimeError(f"{host} Cloudflare challenge")
                     continue
                 if path.startswith("/a/"):
-                    file_ids = _re.findall(r"\bid:\s*(\d+)", page.split("window.albumFiles")[-1])
+                    file_ids = _re.findall(r"\bid:\s*(\d+)", page[page.find("window.albumFiles"):])
                 else:
                     m = _re.search(r'data-file-id="(\d+)"', page)
                     file_ids = [m.group(1)] if m else []
@@ -265,30 +269,35 @@ async def _native_resolve(url: str) -> list[str]:
             raise RuntimeError(f"native Bunkr resolve failed: {last_exc}")
 
         api_headers = {"Referer": _API_ROOT + "/", "Origin": _API_ROOT}
-        links: list[str] = []
         errors: list[str] = []
-        for fid in file_ids:
-            try:
-                async with session.post(
-                    _API_ROOT + "/api/_001_v2", json={"id": fid},
-                    headers=api_headers, proxy=_proxy(),
-                ) as resp:
-                    resp.raise_for_status()
-                    info = await resp.json(content_type=None)
-                sign = await _sign_path(session, fid, info["path"])
-                if info.get("original"):
-                    sign["n"] = info["original"]
-                links.append(f"{info['mediafiles']}{info['path']}?{urlencode(sign)}")
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                errors.append(f"id {fid}: {exc}")
+        sem = asyncio.Semaphore(8)
+        async def _one(fid: str) -> str | None:
+            async with sem:
+                try:
+                    async with session.post(
+                        _API_ROOT + "/api/_001_v2", json={"id": fid},
+                        headers=api_headers, proxy=_proxy(),
+                    ) as resp:
+                        resp.raise_for_status()
+                        info = await resp.json(content_type=None)
+                    sign = await _sign_path(session, fid, info["path"])
+                    if info.get("original"):
+                        sign["n"] = info["original"]
+                    return f"{info['mediafiles']}{info['path']}?{urlencode(sign)}"
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    errors.append(f"id {fid}: {exc}")
+                    return None
+        resolved = await asyncio.gather(*(_one(fid) for fid in file_ids))
+        links = [ln for ln in resolved if ln]
         if not links:
             raise RuntimeError("native Bunkr resolve failed: " + "; ".join(errors[:3]))
         return links
 
 
 _native_error: list[str] = [""]
+_sign_hosts_cache: list[list[str]] = [[]]
 
 
 

@@ -1,5 +1,11 @@
 # url-bin changelog
 
+## v1.5.8 — 2026-12-30
+- Bunkr album fix: albumFiles parsing used last occurrence (0 ids on
+  pages mentioning it again -> slow gallery-dl fallback, stuck 0 B).
+  Now parses from first occurrence, signs album files 8-parallel,
+  signer discovery cached per run.
+
 ## v1.5.7 — 2026-12-30
 - Parallel downloading (reel Sagar shared: servers limit per
   connection, many connections = faster): direct + Bunkr range
