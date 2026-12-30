@@ -170,6 +170,12 @@ async def _verified(files: list[Path], errors: list[str], label: str) -> list[Pa
     videos = [f for f in files if f.suffix.lower() in VIDEO_SUFFIXES]
     if not videos:
         return files
+    tiny = [f for f in videos if f.stat().st_size < 512 * 1024]
+    if tiny and len(tiny) == len(videos):
+        errors.append(f"{label}: only tiny segment file(s) {[f.name for f in tiny]}, rejected")
+        for f in files:
+            f.unlink(missing_ok=True)
+        return None
     durations = await asyncio.gather(*(_probe_local_duration(f) for f in videos))
     print(f"[universal] {label}: {[f.name for f in files]} durations={durations}", flush=True)
     if any(d is None or d >= MIN_REAL_SECONDS for d in durations):

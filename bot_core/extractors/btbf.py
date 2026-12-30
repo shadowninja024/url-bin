@@ -107,6 +107,8 @@ def _media_score(media_url: str) -> int:
             break
     if any(k in low for k in ("preview", "trailer", "thumb", "sample", "teaser", "poster")):
         score -= 100
+    if "media=hls" in low or "/hls" in low:
+        score -= 60  # HLS init segment disguised as .mp4, not full file
     return score
 
 

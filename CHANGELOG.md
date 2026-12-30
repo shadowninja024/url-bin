@@ -1,5 +1,10 @@
 # url-bin changelog
 
+## v1.5.5 — 2026-12-30
+- Universal: HLS init segments disguised as .mp4 (media=hls in URL)
+  deprioritised below plain MP4; tiny (<512 KB) video results
+  rejected as segments instead of being sent (lesbify 17.7 KB file).
+
 ## v1.5.4 — 2026-12-30
 - Bunkr downloads use 8 parallel range connections for files >=8 MB
   (CDN throttles single connection to ~100 KB/s). Falls back to
