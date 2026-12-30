@@ -66,7 +66,8 @@ _BUNKR_MIRRORS = ("bunkr.cr", "bunkr.si", "bunkr.ci", "bunkr.sk", "bunkr.ph",
                   "bunkr.ps", "bunkr.lv", "bunkr.ws", "bunkr.black",
                   "bunkr.red", "bunkr.media", "bunkr.site", "bunkr.ac")
 _API_ROOT = "https://dl.bunkr.cr"
-_SIGN_ROOT = "https://glb-apisign.cdn.cr"
+_SIGN_ROOT = "https://sign-1sze5u7f.cdn.cr"  # current signer (BunkrDownloader repo); glb-apisign 403s
+_SIGN_FALLBACK = "https://glb-apisign.cdn.cr"
 
 
 
@@ -105,10 +106,11 @@ async def _sign_path(session, fid: str, path: str) -> dict:
          "Sec-Fetch-Site": "cross-site"},
     ]
     last: Exception | None = None
-    for headers in variants:
+    for sign_root in (_SIGN_ROOT, _SIGN_FALLBACK):
+     for headers in variants:
         try:
             async with session.get(
-                _SIGN_ROOT + "/sign", params={"path": path},
+                sign_root + "/sign", params={"path": path},
                 headers=headers, proxy=_proxy(),
             ) as resp:
                 if resp.status == 200:

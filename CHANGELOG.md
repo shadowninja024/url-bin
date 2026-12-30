@@ -1,5 +1,10 @@
 # url-bin changelog
 
+## v1.5.2 — 2026-12-30
+- Bunkr signer host corrected to sign-1sze5u7f.cdn.cr (from
+  BunkrDownloader repo Sagar shared; verified 200 vs glb-apisign
+  403 from same IP). glb-apisign kept as fallback host.
+
 ## v1.5.1 — 2026-12-30
 - Bunkr browser-sign like a manual download: stay on dl.bunkr.cr/file
   page and fetch the sign URL in-page (cookies/referer/CORS context),
