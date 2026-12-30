@@ -194,6 +194,22 @@ def _clear(job_dir: Path) -> None:
             f.unlink(missing_ok=True)
 
 
+async def _download_with_stall_guard(coro, progress, stall_seconds=90):
+    """Cancel a layer that makes no download progress for stall_seconds."""
+    task = asyncio.ensure_future(coro)
+    last_done, last_change = -1, asyncio.get_event_loop().time()
+    while not task.done():
+        await asyncio.sleep(5)
+        done = progress.done if progress else 0
+        now = asyncio.get_event_loop().time()
+        if done != last_done:
+            last_done, last_change = done, now
+        elif now - last_change > stall_seconds:
+            task.cancel()
+            raise RuntimeError(f"download stalled (no progress for {stall_seconds}s)")
+    return task.result()
+
+
 async def download_universal(
     url: str, job_dir: Path, max_bytes: int, progress: Progress | None = None
 ) -> list[Path]:
@@ -216,7 +232,7 @@ async def download_universal(
         short_fallback += [(u, url) for u in short]
         for media_url in media_urls[:3]:
             try:
-                files = await _download_media(media_url, url, title, job_dir, max_bytes, progress)
+                files = await _download_with_stall_guard(_download_media(media_url, url, title, job_dir, max_bytes, progress), progress)
                 verified = await _verified(files, errors, "page scrape")
                 if verified:
                     return verified
@@ -269,7 +285,7 @@ async def download_universal(
         short_fallback.extend((u, embed) for u in embed_short)
         for media_url in embed_media[:2]:
             try:
-                files = await _download_media(media_url, embed, title, job_dir, max_bytes, progress)
+                files = await _download_with_stall_guard(_download_media(media_url, embed, title, job_dir, max_bytes, progress), progress)
                 verified = await _verified(files, errors, "embed scrape")
                 if verified:
                     return verified

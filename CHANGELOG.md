@@ -1,5 +1,10 @@
 # url-bin changelog
 
+## v1.5.6 — 2026-12-30
+- Universal stall guard: a download layer with no progress for 90s
+  is cancelled and next layer tries, instead of hanging on a tiny
+  template/segment file at 0 B/s.
+
 ## v1.5.5 — 2026-12-30
 - Universal: HLS init segments disguised as .mp4 (media=hls in URL)
   deprioritised below plain MP4; tiny (<512 KB) video results
