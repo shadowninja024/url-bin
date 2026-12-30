@@ -1,5 +1,11 @@
 # url-bin changelog
 
+## v1.5.0 — 2026-12-30
+- Final standalone release: INSTALL-PC.bat at repo root (complete
+  one-run Windows setup + verification), full README (Windows + VPS
+  setup, .env, cookies, commands, known limits) so anyone can run
+  the bot from the repo alone without help.
+
 ## v1.4.7 — 2026-12-30
 - Complete one-run Windows installer: all winget tools, code,
   venv, packages, Playwright Firefox, shortcuts, then verifies
