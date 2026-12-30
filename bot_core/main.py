@@ -37,7 +37,7 @@ load_dotenv()
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 API_ID = int(os.environ["API_ID"])
 API_HASH = os.environ["API_HASH"]
-VERSION = "1.6.5"  # bump + CHANGELOG.md entry on every update
+VERSION = "1.6.6"  # bump + CHANGELOG.md entry on every update
 
 MAX_FILE_BYTES = int(os.getenv("MAX_FILE_BYTES", str(2 * 1024 * 1024 * 1024)))
 DOWNLOAD_DIR = Path(os.getenv("DOWNLOAD_DIR", "downloads")).resolve()
@@ -263,6 +263,8 @@ async def process_job(
                     n = await upload_files(message.chat.id, [fp], job, pipeline=True)
                     if n:
                         job.progress.album_uploaded += 1
+                        fp.unlink(missing_ok=True)  # free disk immediately
+                        fp.with_suffix(".mp4").unlink(missing_ok=True)
                 except Exception as exc:
                     print(f"[pipeline] upload {fp.name} failed: {exc}", flush=True)
             finally:

@@ -511,6 +511,9 @@ async def download_bunkr(
             host = urlparse(link).hostname or link
             if host not in hosts_tried:
                 hosts_tried.append(host)
+            # Backpressure: do not outrun uploads / fill the disk.
+            while progress and getattr(progress, "album_uploading", 0) > 4:
+                await asyncio.sleep(5)
             try:
                 if progress and len(links) > 1:
                     progress.name = f"[{len(done) + 1}/{len(links)}] downloading…"

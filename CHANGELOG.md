@@ -1,5 +1,10 @@
 # url-bin changelog
 
+## v1.6.6 — 2026-12-30
+- Pipelined album upload deletes each file right after Telegram
+  upload, so big albums cannot fill the VPS disk. Download pauses
+  when more than 4 uploads are queued (backpressure).
+
 ## v1.6.5 — 2026-12-30
 - Fix /update restart on Windows (execv path-with-spaces error):
   spawn new process and exit instead.
