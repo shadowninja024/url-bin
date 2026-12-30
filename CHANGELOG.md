@@ -1,5 +1,9 @@
 # url-bin changelog
 
+## v1.4.5 — 2026-12-30
+- /status real values on Windows via psutil (CPU, RAM, network,
+  server uptime) instead of n/a. Linux /proc path unchanged.
+
 ## v1.4.4 — 2026-12-30
 - /status no longer crashes on Windows (sysinfo read Linux /proc).
   CPU/RAM/network show n/a there; disk/uptime/jobs still shown.

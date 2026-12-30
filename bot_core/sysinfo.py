@@ -9,8 +9,10 @@ from .jobs import BOOT_TIME, JOBS, human_size, human_time
 
 
 def _cpu() -> tuple[int, int]:
-    if os.name != "posix":  # Windows: no /proc
-        return (0, 0)
+    if os.name != "posix":  # Windows: psutil
+        import psutil
+        t = psutil.cpu_times()
+        return (int(sum(t) * 100), int((t.idle) * 100))
     with open("/proc/stat") as f:
         vals = [int(x) for x in f.readline().split()[1:]]
     return sum(vals), vals[3] + vals[4]  # total, idle(+iowait)
@@ -18,7 +20,9 @@ def _cpu() -> tuple[int, int]:
 
 def _net() -> tuple[int, int]:
     if os.name != "posix":
-        return (0, 0)
+        import psutil
+        n = psutil.net_io_counters()
+        return (n.bytes_recv, n.bytes_sent)
     rx = tx = 0
     with open("/proc/net/dev") as f:
         for line in f.readlines()[2:]:
@@ -32,7 +36,9 @@ def _net() -> tuple[int, int]:
 
 def _mem() -> tuple[int, int]:
     if os.name != "posix":
-        return (0, 0)
+        import psutil
+        m = psutil.virtual_memory()
+        return (m.total, m.available)
     info = {}
     with open("/proc/meminfo") as f:
         for line in f:
@@ -52,9 +58,13 @@ async def status_text(download_dir: Path) -> str:
     path = download_dir if download_dir.exists() else Path(".")
     disk = shutil.disk_usage(path)
     try:
-        with open("/proc/uptime") as f:
-            sys_up = human_time(float(f.read().split()[0]))
-    except OSError:
+        if os.name == "posix":
+            with open("/proc/uptime") as f:
+                sys_up = human_time(float(f.read().split()[0]))
+        else:
+            import psutil
+            sys_up = human_time(time.time() - psutil.boot_time())
+    except Exception:
         sys_up = "n/a"
 
     out = [
@@ -62,7 +72,7 @@ async def status_text(download_dir: Path) -> str:
         f"🤖 Bot uptime: {human_time(time.time() - BOOT_TIME)}",
         f"🖥 Server uptime: {sys_up}",
         f"⚙️ CPU: {cpu:.0f}% ({os.cpu_count()} cores) · load {load}",
-        f"🧠 RAM: {human_size(total - avail)} / {human_size(total)} used" if total else "🧠 RAM: n/a (Windows)",
+        f"🧠 RAM: {human_size(total - avail)} / {human_size(total)} used" if total else "🧠 RAM: n/a",
         f"💽 Disk: {human_size(disk.free)} free of {human_size(disk.total)}",
         f"🌐 Network: ⬇ {human_size(n1[0] - n0[0])}/s · ⬆ {human_size(n1[1] - n0[1])}/s",
         "",
