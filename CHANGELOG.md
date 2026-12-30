@@ -1,5 +1,10 @@
 # url-bin changelog
 
+## v1.6.8 — 2026-12-30
+- /getcookies sends this bot's cookie files to owner; sending or
+  forwarding a cookies*.txt file to a bot saves it automatically
+  (active immediately). Sync cookies PC <-> VPS via Telegram.
+
 ## v1.6.7 — 2026-12-30
 - curl_cffi added to requirements (yt-dlp chrome impersonation on
   PC bot failed without it); impersonation only when importable.

@@ -37,7 +37,7 @@ load_dotenv()
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 API_ID = int(os.environ["API_ID"])
 API_HASH = os.environ["API_HASH"]
-VERSION = "1.6.7"  # bump + CHANGELOG.md entry on every update
+VERSION = "1.6.8"  # bump + CHANGELOG.md entry on every update
 
 MAX_FILE_BYTES = int(os.getenv("MAX_FILE_BYTES", str(2 * 1024 * 1024 * 1024)))
 DOWNLOAD_DIR = Path(os.getenv("DOWNLOAD_DIR", "downloads")).resolve()
@@ -470,6 +470,24 @@ async def update_handler(_, message: Message) -> None:
         await safe_edit(status, f"❌ Update failed: {exc}")
 
 
+@app.on_message(filters.command("getcookies"))
+async def getcookies_handler(_, message: Message) -> None:
+    """Send this bot's cookie files to owner (to forward to other bot)."""
+    if not is_authorized(message):
+        return
+    root = Path(__file__).resolve().parent.parent
+    files = sorted(root.glob("cookies*.txt"))
+    if not files:
+        await message.reply_text("No cookie files found on this bot.")
+        return
+    for f in files:
+        await message.reply_document(str(f), caption=f.name, parse_mode=ParseMode.DISABLED)
+    await message.reply_text(
+        "⚠️ Cookie files = login sessions. Forward only to your other bot, "
+        "never share with anyone else. Other bot saves them automatically "
+        "when you forward/send the file to it.")
+
+
 @app.on_callback_query(filters.regex(r"^cancel:(\d+)$"))
 async def cancel_handler(_, cb: CallbackQuery) -> None:
     job = JOBS.get(int(cb.matches[0].group(1)))
@@ -511,7 +529,7 @@ async def youtube_quality_handler(_, cb: CallbackQuery) -> None:
     spawn(process_job(pending["message"], SourceType.SOCIAL, pending["url"],
                       format_selector=opt["selector"]))
 
-@app.on_message(filters.text & ~filters.command(["start", "status", "cleanup", "update"]))
+@app.on_message(filters.text & ~filters.command(["start", "status", "cleanup", "update", "getcookies"]))
 async def url_handler(_, message: Message) -> None:
     if not is_authorized(message):
         return
@@ -550,7 +568,16 @@ async def torrent_file_handler(_, message: Message) -> None:
     if not is_authorized(message):
         return
     doc = message.document
-    if not doc or not (doc.file_name or "").lower().endswith(".torrent"):
+    name = (doc.file_name or "") if doc else ""
+    if name.lower().startswith("cookies") and name.lower().endswith(".txt"):
+        root = Path(__file__).resolve().parent.parent
+        dest = root / Path(name).name
+        await message.download(file_name=str(dest))
+        await message.reply_text(
+            f"🍪 Saved {dest.name} ({human_size(dest.stat().st_size)}). "
+            "Active immediately, no restart needed.")
+        return
+    if not doc or not name.lower().endswith(".torrent"):
         return
 
     DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
