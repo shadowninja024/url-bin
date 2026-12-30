@@ -1,5 +1,12 @@
 # url-bin changelog
 
+## v1.4.0 — 2026-12-30
+- Windows PC/laptop edition: windows/install-url-bin-pc.bat installs
+  Python/Git/ffmpeg/aria2/Deno, clones the bot, sets up venv +
+  packages + headless Firefox, creates START-BOT/UPDATE-BOT.
+  Run as a second bot (own BotFather token) on home IP so Bunkr
+  signing passes; VPS bot stays untouched.
+
 ## v1.3.7 — 2026-12-29
 - Bunkr sign relay: set BUNKR_SIGN_RELAY to a Cloudflare Worker
   (relay/bunkr-sign-worker.js) so signing leaves from a Cloudflare
