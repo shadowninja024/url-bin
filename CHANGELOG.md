@@ -1,5 +1,12 @@
 # url-bin changelog
 
+## v1.5.1 — 2026-12-30
+- Bunkr browser-sign like a manual download: stay on dl.bunkr.cr/file
+  page and fetch the sign URL in-page (cookies/referer/CORS context),
+  fallback click Download button and capture signed URL. Previous
+  top-level navigation to sign URL lost context and got 403 even on
+  home IP where manual browser download works.
+
 ## v1.5.0 — 2026-12-30
 - Final standalone release: INSTALL-PC.bat at repo root (complete
   one-run Windows setup + verification), full README (Windows + VPS

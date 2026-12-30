@@ -155,13 +155,38 @@ async def _sign_path(session, fid: str, path: str) -> dict:
                 page = await browser.new_page(user_agent=USER_AGENT)
                 await page.goto(f"{_API_ROOT}/file/{fid}",
                                 wait_until="domcontentloaded", timeout=45000)
-                from urllib.parse import quote as _quote
-                resp = await page.goto(
-                    _SIGN_ROOT + "/sign?path=" + _quote(path, safe=""),
-                    wait_until="domcontentloaded", timeout=45000)
-                data = {"status": resp.status if resp else 0,
-                        "body": await page.evaluate(
-                            "() => document.body ? document.body.innerText : ''")}
+                await page.wait_for_timeout(2000)
+                # Sign from inside the dl page, exactly like a manual
+                # browser download click does (cookies + referer + CORS
+                # context of dl.bunkr.cr). Top-level navigation to the
+                # sign URL loses that context and gets 403.
+                data = await page.evaluate(
+                    """async (signUrl) => {
+                        try {
+                            const r = await fetch(signUrl, {credentials: 'include'});
+                            return {status: r.status, body: await r.text()};
+                        } catch (e) {
+                            return {status: 0, body: String(e)};
+                        }
+                    }""",
+                    _SIGN_ROOT + "/sign?path=" + __import__("urllib.parse", fromlist=["quote"]).quote(path, safe=""))
+                if data.get("status") != 200:
+                    # Fallback: click the page download button and
+                    # capture the signed URL it navigates/requests.
+                    captured = []
+                    page.on("request", lambda r: captured.append(r.url))
+                    try:
+                        await page.click(
+                            "a[href*='cdn'], button:has-text('Download'), a:has-text('Download')",
+                            timeout=8000)
+                        await page.wait_for_timeout(5000)
+                    except Exception:
+                        pass
+                    for u in captured:
+                        if "token=" in u and "ex=" in u:
+                            from urllib.parse import parse_qs, urlparse as _up
+                            q = parse_qs(_up(u).query)
+                            return {"token": q["token"][0], "ex": q["ex"][0]}
                 if data.get("status") == 200:
                     import json as _json
                     parsed = _json.loads(data["body"])
