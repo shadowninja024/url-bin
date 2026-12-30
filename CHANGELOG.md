@@ -1,5 +1,10 @@
 # url-bin changelog
 
+## v1.5.3 — 2026-12-30
+- Bunkr signer auto-discovery: before signing, scan dl.bunkr.cr file
+  page + bunkr.cr for current *.cdn.cr sign/api hosts and try those
+  first, then known hosts. A future signer move should self-heal.
+
 ## v1.5.2 — 2026-12-30
 - Bunkr signer host corrected to sign-1sze5u7f.cdn.cr (from
   BunkrDownloader repo Sagar shared; verified 200 vs glb-apisign

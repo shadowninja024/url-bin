@@ -105,8 +105,22 @@ async def _sign_path(session, fid: str, path: str) -> dict:
          "Sec-Fetch-Dest": "empty", "Sec-Fetch-Mode": "cors",
          "Sec-Fetch-Site": "cross-site"},
     ]
+    # Auto-discover current signer host from Bunkr pages, so a host
+    # move does not break signing again. Known hosts tried first.
+    sign_hosts = [_SIGN_ROOT, _SIGN_FALLBACK]
+    try:
+        for probe in (f"{_API_ROOT}/file/{fid}", "https://bunkr.cr/"):
+            async with session.get(probe, proxy=_proxy()) as resp:
+                if resp.status == 200:
+                    html = await resp.text()
+                    for host in _re.findall(r"https://([a-z0-9-]+\.cdn\.cr)", html):
+                        root = f"https://{host}"
+                        if root not in sign_hosts and ("sign" in host or "api" in host):
+                            sign_hosts.insert(0, root)
+    except Exception:
+        pass
     last: Exception | None = None
-    for sign_root in (_SIGN_ROOT, _SIGN_FALLBACK):
+    for sign_root in sign_hosts:
      for headers in variants:
         try:
             async with session.get(
