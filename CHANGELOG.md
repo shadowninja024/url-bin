@@ -1,5 +1,9 @@
 # url-bin changelog
 
+## v1.4.4 — 2026-12-30
+- /status no longer crashes on Windows (sysinfo read Linux /proc).
+  CPU/RAM/network show n/a there; disk/uptime/jobs still shown.
+
 ## v1.4.3 — 2026-12-30
 - Windows fast crypto: TgCrypto-pyrofork (prebuilt win_amd64 wheel
   for Python 3.12, verified on PyPI) instead of pure-Python AES.
