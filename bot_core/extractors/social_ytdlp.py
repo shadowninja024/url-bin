@@ -19,6 +19,7 @@ def _base_opts(url: str = "", alt_clients: bool = False) -> dict[str, Any]:
     try:  # browser TLS fingerprint; only when curl_cffi is installed,
         # otherwise yt-dlp errors out instead of downloading
         import curl_cffi  # noqa: F401
+        import curl_cffi  # noqa: F401  (impersonate needs it)
         from yt_dlp.networking.impersonate import ImpersonateTarget
 
         opts["impersonate"] = ImpersonateTarget.from_str("chrome")

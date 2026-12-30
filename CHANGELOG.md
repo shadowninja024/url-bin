@@ -1,5 +1,9 @@
 # url-bin changelog
 
+## v1.6.7 — 2026-12-30
+- curl_cffi added to requirements (yt-dlp chrome impersonation on
+  PC bot failed without it); impersonation only when importable.
+
 ## v1.6.6 — 2026-12-30
 - Pipelined album upload deletes each file right after Telegram
   upload, so big albums cannot fill the VPS disk. Download pauses
