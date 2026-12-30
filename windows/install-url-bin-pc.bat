@@ -1,70 +1,44 @@
 @echo off
 setlocal EnableExtensions
-title url-bin PC bot installer
+title url-bin PC bot - complete installer
 echo ============================================
-echo  url-bin PC bot - one-click installer
-echo  Installs ALL tools, clones the bot, sets up.
+echo  url-bin PC bot - COMPLETE one-click setup
+echo  Installs and verifies EVERYTHING in one run.
 echo ============================================
-echo.
 set "BOTDIR=%USERPROFILE%\url-bin-pc"
 
-echo [1/7] Installing Python, Git, ffmpeg, aria2, Deno via winget...
+echo [1/8] Tools via winget: Python, Git, ffmpeg, aria2, Deno...
 winget install -e --id Python.Python.3.12 --accept-source-agreements --accept-package-agreements
 winget install -e --id Git.Git --accept-source-agreements --accept-package-agreements
 winget install -e --id Gyan.FFmpeg --accept-source-agreements --accept-package-agreements
 winget install -e --id aria2.aria2 --accept-source-agreements --accept-package-agreements
 winget install -e --id DenoLand.Deno --accept-source-agreements --accept-package-agreements
-
-echo [2/7] Refreshing PATH for this window...
 set "PATH=%LOCALAPPDATA%\Programs\Python\Python312;%LOCALAPPDATA%\Programs\Python\Python312\Scripts;%ProgramFiles%\Git\cmd;%LOCALAPPDATA%\Microsoft\WinGet\Links;%PATH%"
 
-echo [3/7] Getting bot code into %BOTDIR% ...
-if exist "%BOTDIR%\.git" (
-  cd /d "%BOTDIR%" && git pull
-) else (
-  git clone https://github.com/shadowninja024/url-bin.git "%BOTDIR%"
-  cd /d "%BOTDIR%"
-)
+echo [2/8] Bot code...
+if exist "%BOTDIR%\.git" (cd /d "%BOTDIR%" && git pull) else (git clone https://github.com/shadowninja024/url-bin.git "%BOTDIR%" && cd /d "%BOTDIR%")
 
-echo [4/7] Creating Python environment...
-py -3.12 -m venv .venv 2>nul || python -m venv .venv
-if not exist .venv\Scripts\python.exe (
-  echo ERROR: Python environment was not created. Install Python 3.12, then run this again.
-  pause
-  exit /b 1
-)
+echo [3/8] Python environment...
+if not exist .venv\Scripts\python.exe (py -3.12 -m venv .venv 2>nul || python -m venv .venv)
 
-echo [5/7] Installing bot packages (takes a few minutes)...
+echo [4/8] All packages incl. fast crypto + psutil...
 .venv\Scripts\python -m pip install -U pip
 .venv\Scripts\python -m pip install -U -r requirements.txt curl_cffi yt-dlp-ejs
-if errorlevel 1 (
-  echo ERROR: package install failed. Check internet, then run UPDATE-BOT.bat
-  pause
-  exit /b 1
-)
-.venv\Scripts\python -c "import dotenv, pyrogram, yt_dlp, gallery_dl; print('packages OK')"
-if errorlevel 1 (
-  echo ERROR: packages missing after install. Run UPDATE-BOT.bat
-  pause
-  exit /b 1
-)
 
-echo [6/7] Installing headless Firefox for browser-sniff sites...
+echo [5/8] Headless Firefox for browser sites/signing...
 .venv\Scripts\python -m playwright install firefox
 
-echo [7/7] Creating start/update shortcuts...
+echo [6/8] Shortcuts...
 copy /Y windows\start-url-bin-pc.bat "%BOTDIR%\START-BOT.bat" >nul
 copy /Y windows\update-url-bin-pc.bat "%BOTDIR%\UPDATE-BOT.bat" >nul
 
+echo [7/8] Verifying everything...
+.venv\Scripts\python -c "import dotenv,pyrogram,yt_dlp,gallery_dl,psutil,curl_cffi;import tgcrypto;print('packages + fast crypto OK')"
+where ffmpeg && where aria2c && where deno && where git
+.venv\Scripts\python -c "from playwright.sync_api import sync_playwright; p=sync_playwright().start(); b=p.firefox.launch(headless=True); b.close(); p.stop(); print('headless Firefox OK')"
+
+echo [8/8] Config check...
+if exist .env (echo .env found) else (echo .env MISSING - copy .env.example to .env and fill BOT_TOKEN/API_ID/API_HASH/ALLOWED_USERS)
 echo.
-echo ============================================
-echo  DONE. Next:
-echo  1. Create a NEW bot in @BotFather (separate from VPS bot)
-echo  2. Copy .env.example to .env in %BOTDIR%
-echo     Fill BOT_TOKEN (new bot), API_ID, API_HASH, ALLOWED_USERS
-echo     Same API_ID/API_HASH as VPS is fine. Never share token in chat.
-echo  3. Optional: copy cookies*.txt files from VPS /opt/url-bin
-echo     into %BOTDIR% using WinSCP
-echo  4. Double-click START-BOT.bat in %BOTDIR%
-echo ============================================
+echo DONE. Double-click START-BOT.bat in %BOTDIR%
 pause

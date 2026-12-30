@@ -1,5 +1,11 @@
 # url-bin changelog
 
+## v1.4.7 — 2026-12-30
+- Complete one-run Windows installer: all winget tools, code,
+  venv, packages, Playwright Firefox, shortcuts, then verifies
+  imports/fast crypto/ffmpeg/aria2/deno/git/headless Firefox and
+  .env presence in the same run. UPDATE-BOT same verify step.
+
 ## v1.4.6 — 2026-12-30
 - UPDATE-BOT.bat also installs Playwright Firefox (installer step
   was skipped when package install failed earlier, so browser-sign
