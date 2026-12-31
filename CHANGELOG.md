@@ -1,5 +1,10 @@
 # url-bin changelog
 
+## v1.7.0 — 2027-01-01
+- Bunkr mid-download drop (ContentLengthError): attempts 3 -> 5
+  with longer backoff, honest CDN-drop/rate-limit error instead of
+  stale signing/IP-block message.
+
 ## v1.6.9 — 2027-01-01
 - Bunkr CDN 429 fix: range parts 16 -> 4 (BunkrDownloader repo
   uses max 3 concurrent), 429 retry with 10-40s backoff, honest

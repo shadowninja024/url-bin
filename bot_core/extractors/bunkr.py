@@ -38,8 +38,8 @@ MEDIA_EXTENSIONS = (
     ".zip", ".rar", ".7z",
 )
 
-ATTEMPTS = 3
-RETRY_DELAYS = (5, 15)  # seconds before attempt 2 and 3
+ATTEMPTS = 5
+RETRY_DELAYS = (5, 15, 30, 60)  # seconds before attempts 2-5
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
@@ -549,25 +549,32 @@ async def download_bunkr(
         return [await _download_cdn(url, job_dir, max_bytes, referer, progress)]
 
     combined = f"{last_error}\n{err}"
-    if "/sign" in combined and "404" in combined:
-        # Bunkr moved its signing server (now glb-apisign.cdn.cr); old
-        # gallery-dl calls dead bunkr.fi/bunkr.by /sign hosts. Not a CDN
-        # refusal and not an IP block: every Bunkr file fails this way.
+    if "ContentLengthError" in combined or "not completed" in combined:
         raise RuntimeError(
-            "Bunkr signing server is refusing this VPS (403/404 on "
-            "/sign) even after the bot updated its own tools. Bunkr "
-            "changed signing around 2026-12-27 and blocks some server "
-            "IPs. Next fix is routing signing through a different IP "
-            "(Cloudflare Worker relay or BUNKR_PROXY).\n"
-            f"Last error: {combined}".strip()
+            "Bunkr CDN dropped the connection mid-download (file was "
+            "partly downloaded, then cut). Bot retried 5 times with "
+            "fresh links. This is CDN rate-limiting/instability after "
+            "heavy downloading — wait 10-30 minutes and resend the "
+            f"same link. Last error: {last_error}".strip()
         )
-    hosts = ", ".join(hosts_tried) or "unknown CDN host"
     if "429" in combined:
         raise RuntimeError(
             "Bunkr CDN rate-limited this bot (HTTP 429 Too Many Requests) "
             "after heavy downloading. Wait 10-30 minutes and retry the "
             f"same link. Last error: {last_error}".strip()
         )
+    if "/sign" in combined and "404" in combined:
+        # Bunkr moved its signing server (now glb-apisign.cdn.cr); old
+        # gallery-dl calls dead bunkr.fi/bunkr.by /sign hosts. Not a CDN
+        # refusal and not an IP block: every Bunkr file fails this way.
+        raise RuntimeError(
+            "Bunkr signing failed (403/404 on /sign). Signer host may "
+            "have moved again — bot auto-discovers it from Bunkr pages; "
+            "if this persists, signer method changed and needs a code "
+            "update.\n"
+            f"Last error: {combined}".strip()
+        )
+    hosts = ", ".join(hosts_tried) or "unknown CDN host"
     raise RuntimeError(
         f"Bunkr's CDN server refused the connection from this VPS "
         f"(host: {hosts}). The link itself resolved fine, so this is "
