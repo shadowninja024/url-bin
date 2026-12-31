@@ -1,5 +1,10 @@
 # url-bin changelog
 
+## v1.6.9 — 2027-01-01
+- Bunkr CDN 429 fix: range parts 16 -> 4 (BunkrDownloader repo
+  uses max 3 concurrent), 429 retry with 10-40s backoff, honest
+  rate-limit error message.
+
 ## v1.6.8 — 2026-12-30
 - /getcookies sends this bot's cookie files to owner; sending or
   forwarding a cookies*.txt file to a bot saves it automatically

@@ -402,24 +402,29 @@ async def _download_cdn(
             # connections hard (~100 KB/s seen); 8 ranges fix speed.
             if total >= 8 * 1024 * 1024 and "bytes" in resp.headers.get("Accept-Ranges", ""):
                 final_url = str(resp.url)
-                parts = 16
+                parts = 4  # BunkrDownloader repo uses max 3 concurrent; 16 parts triggered CDN 429
                 seg = (total + parts - 1) // parts
                 done_bytes = [0]
                 async def _part(i: int) -> None:
                     start, end = i * seg, min(total - 1, (i + 1) * seg - 1)
-                    async with session.get(
-                        final_url, proxy=_proxy(),
-                        headers={"Range": f"bytes={start}-{end}"},
-                    ) as r:
-                        r.raise_for_status()
-                        with out_path.open("r+b") as f:
-                            f.seek(start)
-                            async for chunk in r.content.iter_chunked(1024 * 1024):
-                                if chunk:
-                                    f.write(chunk)
-                                    done_bytes[0] += len(chunk)
-                                    if progress:
-                                        progress.done = done_bytes[0]
+                    for attempt in range(5):
+                        async with session.get(
+                            final_url, proxy=_proxy(),
+                            headers={"Range": f"bytes={start}-{end}"},
+                        ) as r:
+                            if r.status == 429 and attempt < 4:
+                                await asyncio.sleep(10 * (attempt + 1))
+                                continue
+                            r.raise_for_status()
+                            with out_path.open("r+b") as f:
+                                f.seek(start)
+                                async for chunk in r.content.iter_chunked(1024 * 1024):
+                                    if chunk:
+                                        f.write(chunk)
+                                        done_bytes[0] += len(chunk)
+                                        if progress:
+                                            progress.done = done_bytes[0]
+                            return
                 try:
                     with out_path.open("wb") as f:
                         f.truncate(total)
@@ -557,6 +562,12 @@ async def download_bunkr(
             f"Last error: {combined}".strip()
         )
     hosts = ", ".join(hosts_tried) or "unknown CDN host"
+    if "429" in combined:
+        raise RuntimeError(
+            "Bunkr CDN rate-limited this bot (HTTP 429 Too Many Requests) "
+            "after heavy downloading. Wait 10-30 minutes and retry the "
+            f"same link. Last error: {last_error}".strip()
+        )
     raise RuntimeError(
         f"Bunkr's CDN server refused the connection from this VPS "
         f"(host: {hosts}). The link itself resolved fine, so this is "
