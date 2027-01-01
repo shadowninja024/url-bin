@@ -4,7 +4,7 @@ What changed vs the previous version:
 - Forces IPv4 everywhere (gallery-dl --force-ipv4 + aiohttp AF_INET).
   Bunkr CDN hosts sometimes publish an IPv6 address that refuses
   connections while IPv4 works fine.
-- Retries up to 3 times, re-resolving a FRESH CDN link each attempt
+- Retries up to 5 times (ATTEMPTS), re-resolving a FRESH CDN link each attempt
   (Bunkr rotates CDN hosts; a dead/refusing host may be replaced).
 - Album downloads keep files that already succeeded and only retry
   the missing ones, instead of wiping everything and starting over.
@@ -563,7 +563,7 @@ async def download_bunkr(
             "after heavy downloading. Wait 10-30 minutes and retry the "
             f"same link. Last error: {last_error}".strip()
         )
-    if "/sign" in combined and "404" in combined:
+    if "sign" in combined.lower() and ("403" in combined or "404" in combined):
         # Bunkr moved its signing server (now glb-apisign.cdn.cr); old
         # gallery-dl calls dead bunkr.fi/bunkr.by /sign hosts. Not a CDN
         # refusal and not an IP block: every Bunkr file fails this way.
