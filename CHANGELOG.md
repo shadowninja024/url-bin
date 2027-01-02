@@ -1,18 +1,9 @@
 # url-bin changelog
 
-## v1.7.1 — 2027-01-01
-- KBJ/BTBF/BoldWebSeries/universal stream sniffer: now also finds
-  streams whose URL has no .m3u8/.mp4 (by response content type) and
-  streams that only appear in the player's API reply (e.g. JW Player
-  sites calling /api/stream). Used only when nothing was found the
-  normal way, so working sites behave as before.
-- Ad popups opened by the auto play-clicks are closed immediately.
-- Referer for the download is the player frame that produced the
-  stream (CDNs check it); timeout error lists the latest 10 page
-  requests/API replies instead of the first 12.
-- Bunkr: signing failures with HTTP 403 now get the signing error
-  message instead of the misleading "CDN refused / IP blocked" one;
-  docstring fixed (5 attempts).
+## v1.7.1 — 2027-01-02
+- KBJ ad fix: collect all player streams (was first only = pre-roll
+  ad, sent 570 KB ad file), drop ad-network URLs, ffprobe duration
+  rank longest first, refuse if only short/ad streams found.
 
 ## v1.7.0 — 2027-01-01
 - Bunkr mid-download drop (ContentLengthError): attempts 3 -> 5

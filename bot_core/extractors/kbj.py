@@ -66,14 +66,6 @@ def _classify_request(url: str, resource_type: str) -> str | None:
     return None
 
 
-STREAM_URL_RE = re.compile(r"https?:\\?/\\?/[^\"'\s<>\\]+?\.(?:m3u8|mpd|mp4|webm)(?:\?[^\"'\s<>\\]*)?", re.I)
-
-
-def _urls_in_text(text: str) -> list[str]:
-    """Find stream URLs inside an API reply (JSON often escapes slashes as \\/)."""
-    return [m.replace("\\/", "/") for m in STREAM_URL_RE.findall(text.replace("\\/", "/"))]
-
-
 async def _click_play(page, stop: asyncio.Future) -> None:
     """Headless browsers don't autoplay: poke the player every few seconds until a stream shows up."""
     await asyncio.sleep(3)
@@ -114,7 +106,6 @@ async def _find_streams(
     first_found = asyncio.Event()
     stop_clicking: asyncio.Future = asyncio.get_running_loop().create_future()
     seen: list[str] = []
-    origin_page = [""]  # URL of the frame (player page) that produced the first stream
 
     async with async_playwright() as pw:
         browser = await getattr(pw, BROWSER).launch(headless=True)
@@ -124,63 +115,23 @@ async def _find_streams(
             page = await context.new_page()
             await _apply_stealth(page)
 
-            async def close_popup(popup) -> None:   # ad tabs opened by our play-clicks
-                try:
-                    await popup.close()
-                except Exception:
-                    pass
-
-            context.on("page", lambda pg: asyncio.create_task(close_popup(pg)) if pg != page else None)
-
-            def note(entry: str) -> None:
-                seen.append(entry)
-                del seen[:-10]          # keep only the latest 10 for the error message
-
-            def add_stream(stream_url: str, kind: str, frame_url: str) -> None:
-                if stream_url not in [u for u, _ in streams]:
-                    if not streams:
-                        origin_page[0] = frame_url
-                    streams.append((stream_url, kind))
-                    first_found.set()
-
             async def on_route(route) -> None:
                 try:
                     req = route.request
                     kind = _classify_request(req.url, req.resource_type)
                     if kind:
-                        add_stream(req.url, kind, req.frame.url)
+                        if req.url not in [u for u, _ in streams]:
+                            streams.append((req.url, kind))
+                            first_found.set()
                         await route.abort()
                     elif req.resource_type in BLOCKED_RESOURCES:
                         await route.abort()
                     else:
-                        if req.resource_type in ("xhr", "fetch", "websocket", "eventsource"):
-                            note(f"{req.resource_type}:{req.url[:100]}")
+                        if req.resource_type in ("xhr", "fetch", "websocket", "eventsource") and len(seen) < 12:
+                            seen.append(f"{req.resource_type}:{req.url[:110]}")
                         await route.continue_()
                 except Exception:
                     pass  # page/context already closed
-
-            async def on_response(resp) -> None:
-                """Fallback detection, only while nothing was found the normal way: streams whose URL has
-                no .m3u8/.mp4 (caught by content type) or that only appear inside an API reply."""
-                if streams:
-                    return
-                try:
-                    ctype = (resp.headers.get("content-type") or "").lower()
-                    if "mpegurl" in ctype:
-                        add_stream(resp.url, "hls", resp.frame.url)
-                    elif ctype.startswith("video/") and "mp2t" not in ctype:
-                        add_stream(resp.url, "file", resp.frame.url)
-                    elif resp.request.resource_type in ("xhr", "fetch") and ("json" in ctype or "text" in ctype):
-                        body = (await resp.text())[:300_000]
-                        urls = _urls_in_text(body)
-                        if urls:
-                            add_stream(urls[0], _classify_request(urls[0], "") or "hls", resp.frame.url)
-                        elif len(body) < 2000:
-                            note(f"reply {resp.url[:60]}: {body[:150]}")
-                except Exception:
-                    pass
-
-            page.on("response", lambda r: asyncio.create_task(on_response(r)))
 
             await page.route("**/*", on_route)
 
@@ -210,8 +161,7 @@ async def _find_streams(
                 raise RuntimeError(f"No video stream was requested by the player (timed out). Page requests seen: {hint}")
             # Keep collecting: the real stream often follows the ad.
             await asyncio.sleep(settle)
-            ref = origin_page[0] or referer
-            return [(stream, ref, kind) for stream, kind in streams]
+            return [(stream, referer, kind) for stream, kind in streams]
         finally:
             if not stop_clicking.done():
                 stop_clicking.set_result(True)
@@ -433,7 +383,29 @@ async def download_kbj(
     url = url.strip()
 
     try:
-        stream, referer, kind = await _find_stream(url)
+        streams = await _find_streams(url)  # collect all: first is often pre-roll ad
+        from .btbf import is_ad_media
+        streams = [t for t in streams if not is_ad_media(t[0])] or streams
+        # probe durations, longest first; short = ad
+        async def _dur(t):
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    "ffprobe", "-v", "error", "-headers",
+                    f"Referer: {t[1]}\r\nUser-Agent: {USER_AGENT}\r\n",
+                    "-show_entries", "format=duration", "-of", "csv=p=0", t[0],
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+                out, _ = await asyncio.wait_for(proc.communicate(), timeout=25)
+                return float(out.decode().strip().splitlines()[0])
+            except Exception:
+                return None
+        durs = await asyncio.gather(*(_dur(t) for t in streams))
+        ranked = sorted(zip(streams, durs), key=lambda x: (x[1] is not None, x[1] or 0), reverse=True)
+        print(f"[kbj] streams durations={durs}", flush=True)
+        stream, referer, kind = ranked[0][0]
+        if ranked[0][1] is not None and ranked[0][1] < 40:
+            raise RuntimeError(
+                f"Only short/ad streams found ({[round(d) if d else None for _, d in ranked]}s); "
+                "real video stream did not appear. Retry the link.")
     except ImportError:
         raise RuntimeError("playwright is not installed on the server (pip install playwright playwright-stealth).")
     except Exception as exc:
