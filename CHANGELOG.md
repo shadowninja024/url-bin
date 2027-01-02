@@ -1,5 +1,9 @@
 # url-bin changelog
 
+## v1.7.3 — 2027-01-02
+- KBJ: do not abort stream requests (aborting ad prevented player
+  reaching real stream); settle 25s -> 45s so pre-roll finishes.
+
 ## v1.7.2 — 2027-01-02
 - KBJ: always open player embed directly (kbj-dl repo method);
   main page only serves pre-roll ad streams, embed serves real one.

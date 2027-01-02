@@ -91,7 +91,7 @@ async def _click_play(page, stop: asyncio.Future) -> None:
 
 
 async def _find_streams(
-    url: str, timeout: int = 60, settle: int = 25
+    url: str, timeout: int = 60, settle: int = 45
 ) -> list[tuple[str, str, str]]:
     """Open the page, find the player, collect every stream it requests.
 
@@ -123,7 +123,7 @@ async def _find_streams(
                         if req.url not in [u for u, _ in streams]:
                             streams.append((req.url, kind))
                             first_found.set()
-                        await route.abort()
+                        await route.continue_()  # let ad play through to real stream
                     elif req.resource_type in BLOCKED_RESOURCES:
                         await route.abort()
                     else:
