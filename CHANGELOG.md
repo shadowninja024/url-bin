@@ -1,5 +1,10 @@
 # url-bin changelog
 
+## v1.7.5 — 2027-01-02
+- Optimising no longer re-encodes video (1080p libx264 took 24+ min
+  at 29% and ate RAM on 1-core VPS). Remux copy only, seconds.
+  OPTIMIZE_REENCODE=1 in .env restores re-encode (ultrafast).
+
 ## v1.7.4 — 2027-01-02
 - KBJ popup ads: auto-close popup tabs, click player centre only
   (corner clicks hit ad overlays); repeated centre clicks burn

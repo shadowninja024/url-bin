@@ -134,16 +134,24 @@ async def prepare_video(path: Path, progress: Progress | None = None) -> VideoIn
     a = next((s for s in streams if s.get("codec_type") == "audio"), None)
     duration = float(info.get("format", {}).get("duration") or v.get("duration") or 0)
 
-    v_ok = v.get("codec_name") == "h264" and v.get("pix_fmt") in ("yuv420p", "yuvj420p")
+    v_ok = v.get("codec_name") == "h264"
     a_ok = a is None or a.get("codec_name") in ("aac", "mp3")
     if v_ok and a_ok:
         codec = ["-c", "copy"]                       # just remux + faststart (fast)
     elif v_ok:
         codec = ["-c:v", "copy", "-c:a", "aac", "-b:a", "128k"]
-    else:                                            # hevc / vp9 / av1 / mpeg4 ... -> H.264
-        codec = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-                 "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-threads", "2",
-                 "-c:a", "aac", "-b:a", "128k"]
+    else:  # hevc/vp9/av1: NO re-encode (1080p libx264 on 1-core VPS took
+        # 24+ min and ate RAM). Remux copy only; Telegram may show it as
+        # file instead of stream, but it arrives in seconds and plays in
+        # any player. Set OPTIMIZE_REENCODE=1 in .env to restore old way.
+        if os.getenv("OPTIMIZE_REENCODE") == "1":
+            codec = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
+                     "-pix_fmt", "yuv420p", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                     "-threads", "1", "-c:a", "aac", "-b:a", "128k"]
+        elif v.get("codec_name") == "h264":
+            codec = ["-c:v", "copy", "-c:a", "aac", "-b:a", "128k"]
+        else:
+            codec = ["-c", "copy"]
 
     # Already streamable (H.264/AAC MP4 with moov first): skip the rewrite
     # entirely -- most Instagram/Bunkr files land here, saving ~1 min each.
