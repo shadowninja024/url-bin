@@ -137,7 +137,9 @@ async def _find_streams(
 
             await page.goto(url, wait_until="domcontentloaded", timeout=45_000)
             referer = url
-            if not streams:
+            if True:  # kbj-dl repo: always open embed directly; main page
+                # only serves pre-roll ad streams (10/8/6s), embed has real one
+                streams.clear()
                 # find the player iframe (main selector first, then looser ones); none = video is on the page itself
                 embed_url = ""
                 for sel in IFRAME_SELECTORS:
@@ -149,7 +151,9 @@ async def _find_streams(
                     if embed_url.startswith("http"):
                         break
                     embed_url = ""
-                if embed_url and not streams:
+                if embed_url:
+                    streams.clear()
+                    first_found.clear()
                     await page.goto(embed_url, wait_until="domcontentloaded", timeout=45_000, referer=url)
                     referer = embed_url
 

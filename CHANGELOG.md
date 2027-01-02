@@ -1,5 +1,9 @@
 # url-bin changelog
 
+## v1.7.2 — 2027-01-02
+- KBJ: always open player embed directly (kbj-dl repo method);
+  main page only serves pre-roll ad streams, embed serves real one.
+
 ## v1.7.1 — 2027-01-02
 - KBJ ad fix: collect all player streams (was first only = pre-roll
   ad, sent 570 KB ad file), drop ad-network URLs, ffprobe duration
