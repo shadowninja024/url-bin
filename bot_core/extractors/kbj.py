@@ -82,7 +82,7 @@ async def _click_play(page, stop: asyncio.Future) -> None:
                     await frame.click(sel, timeout=600, force=True)
                 except Exception:
                     pass
-        for x, y in ((640, 360), (320, 180), (960, 540)):
+        for x, y in ((640, 360),):  # centre only: corner clicks hit ad overlays
             try:
                 await page.mouse.click(x, y)
             except Exception:
@@ -114,6 +114,7 @@ async def _find_streams(
             context = await browser.new_context(user_agent=USER_AGENT, viewport={"width": 1280, "height": 720})
             page = await context.new_page()
             await _apply_stealth(page)
+            context.on("page", lambda popup: asyncio.ensure_future(popup.close()))
 
             async def on_route(route) -> None:
                 try:

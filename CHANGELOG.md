@@ -1,5 +1,10 @@
 # url-bin changelog
 
+## v1.7.4 — 2027-01-02
+- KBJ popup ads: auto-close popup tabs, click player centre only
+  (corner clicks hit ad overlays); repeated centre clicks burn
+  through ad popups to real play.
+
 ## v1.7.3 — 2027-01-02
 - KBJ: do not abort stream requests (aborting ad prevented player
   reaching real stream); settle 25s -> 45s so pre-roll finishes.
